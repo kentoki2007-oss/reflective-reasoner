@@ -1,0 +1,652 @@
+"""
+Tests for the training module.
+
+Run with: pytest tests/test_train.py -v
+"""
+
+from __future__ import annotations
+
+import json
+import tempfile
+from pathlib import Path
+
+import torch
+import torch.nn as nn
+from torch.utils.data import DataLoader
+
+from belief.encoder import ArgumentEncoder
+from belief.losses import TrainConfig
+from belief.state import init_state, stance_probs, apply_measurement
+from belief.train import (
+    BeliefDataset,
+    collate_fn,
+    collate_pair_fn,
+    unroll_sequence,
+    unroll_sequence_pair,
+    evaluate,
+    CommutativeEncoder,
+    train,
+    compute_losses,
+    compute_losses_pair,
+)
+
+
+# -----------------------------------------------------------------------------
+# Synthetic data generation for tests
+# -----------------------------------------------------------------------------
+
+def create_synthetic_data(num_questions: int = 5, sequences_per_question: int = 2) -> list[dict]:
+    """Create synthetic JSONL data for testing."""
+    data = []
+    for q in range(num_questions):
+        # Vary K between 3, 4, 5 to test mixed-K masking
+        K = 3 + (q % 3)  # 3, 4, 5, 3, 4, ...
+        stances = [f"Stance {chr(65+i)}{q}" for i in range(K)]
+        # Uniform prior
+        prior = [1.0 / K] * K
+
+        # Arguments
+        args = []
+        for a in range(4):
+            arg_id = f"q{q}_arg{a}"
+            kind = "support" if a % 2 == 0 else "oppose"
+            target = a % K
+            args.append({
+                "id": arg_id,
+                "text": f"Argument {arg_id} for question {q}",
+                "kind": kind,
+                "target_stance": target,
+                "strength": 0.3 + 0.1 * a,
+            })
+
+        # Add a neutral argument
+        args.append({
+            "id": f"q{q}_arg_neutral",
+            "text": f"Neutral argument for question {q}",
+            "kind": "neutral",
+            "target_stance": None,
+            "strength": 0.1,
+        })
+
+        # Sequences
+        sequences = []
+        for s in range(sequences_per_question):
+            order = [f"q{q}_arg{s}", f"q{q}_arg_neutral", f"q{q}_arg{(s+1)%4}"]
+            T = len(order)
+            # Target probs that gradually shift
+            target_probs = []
+            for t in range(T):
+                probs = [1.0 / K] * K
+                # Shift slightly towards target
+                target_idx = args[t % 4]["target_stance"] if t < 4 else 0
+                probs[target_idx] += 0.1 * (t + 1)
+                # Renormalize
+                probs = [p / sum(probs) for p in probs]
+                target_probs.append(probs)
+
+            final_target = target_probs[-1][:]
+
+            sequences.append({
+                "order": order,
+                "target_probs": target_probs,
+                "final_target": final_target,
+                "seq_idx": s,
+            })
+
+        # Order pairs
+        order_pairs = []
+        if sequences_per_question >= 2:
+            order_pairs.append({
+                "seq_a": 0,
+                "seq_b": 1,
+                "should_differ": True,
+                "min_tv_gap": 0.1,
+            })
+
+        data.append({
+            "qid": f"q{q}",
+            "question": f"Synthetic question {q}",
+            "stances": stances,
+            "prior": prior,
+            "arguments": args,
+            "sequences": sequences,
+            "order_pairs": order_pairs,
+        })
+
+    return data
+
+
+def write_jsonl(data: list[dict], path: Path):
+    """Write data to JSONL file."""
+    with open(path, "w") as f:
+        for item in data:
+            f.write(json.dumps(item) + "\n")
+
+
+# -----------------------------------------------------------------------------
+# Tests
+# -----------------------------------------------------------------------------
+
+def test_dataset_loads_and_splits():
+    """Test that dataset loads, splits by question, and caches embeddings."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        data_path = Path(tmpdir) / "test_data.jsonl"
+        synthetic = create_synthetic_data(num_questions=5, sequences_per_question=2)
+        write_jsonl(synthetic, data_path)
+
+        encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+
+        train_ds = BeliefDataset(str(data_path), encoder, split="train", val_ratio=0.2, seed=42)
+        val_ds = BeliefDataset(str(data_path), encoder, split="val", val_ratio=0.2, seed=42)
+
+        # Check split: 5 questions, 20% val = 1 val question, 4 train questions
+        assert len(train_ds.questions) == 4
+        assert len(val_ds.questions) == 1
+
+        # No overlap in question IDs
+        train_qids = {q["qid"] for q in train_ds.questions}
+        val_qids = {q["qid"] for q in val_ds.questions}
+        assert train_qids.isdisjoint(val_qids)
+
+        # Check lengths (2 sequences per question)
+        assert len(train_ds) == 8  # 4 questions * 2 sequences
+        assert len(val_ds) == 2    # 1 question * 2 sequences
+
+
+def test_dataset_getitem():
+    """Test that __getitem__ returns properly formatted tensors."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        data_path = Path(tmpdir) / "test_data.jsonl"
+        synthetic = create_synthetic_data(num_questions=2, sequences_per_question=1)
+        write_jsonl(synthetic, data_path)
+
+        encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+        ds = BeliefDataset(str(data_path), encoder, split="train", val_ratio=0.0, seed=42)
+
+        item = ds[0]
+
+        # Check all required keys
+        required_keys = [
+            "question_id", "sequence_idx", "K", "K_max",
+            "stance_embs", "stance_mask", "prior", "rho_0",
+            "arg_embs", "arg_kinds", "arg_target_stances", "arg_strengths",
+            "target_probs", "target_final", "neutral_mask", "final_target"
+        ]
+        for key in required_keys:
+            assert key in item, f"Missing key: {key}"
+
+        # Check shapes
+        assert item["stance_embs"].shape == (5, 384)  # K_max, embed_dim
+        assert item["stance_mask"].shape == (5,)
+        assert item["prior"].shape == (5,)
+        assert item["rho_0"].shape == (5, 5)
+        assert item["rho_0"].dtype == torch.complex64
+
+        # Check rho_0 is valid
+        from belief.state import is_valid
+        assert is_valid(item["rho_0"]).item()
+
+        # Check target probs sum to 1
+        for tp in item["target_probs"]:
+            assert abs(tp.sum().item() - 1.0) < 1e-4
+
+
+def test_collate_fn():
+    """Test that collate_fn properly pads and batches."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        data_path = Path(tmpdir) / "test_data.jsonl"
+        synthetic = create_synthetic_data(num_questions=2, sequences_per_question=2)
+        write_jsonl(synthetic, data_path)
+
+        encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+        ds = BeliefDataset(str(data_path), encoder, split="train", val_ratio=0.0, seed=42)
+
+        loader = DataLoader(ds, batch_size=2, collate_fn=collate_fn, shuffle=False)
+        batch = next(iter(loader))
+
+        # Check batch keys
+        assert "arg_embs" in batch
+        assert "target_probs" in batch
+        assert "neutral_mask" in batch
+        assert "seq_lens" in batch
+
+        # Check shapes
+        B = 2
+        T_max = batch["arg_embs"].shape[1]
+        K_max = 5
+        embed_dim = 384
+
+        assert batch["arg_embs"].shape == (B, T_max, embed_dim)
+        assert batch["target_probs"].shape == (B, T_max, K_max)
+        assert batch["neutral_mask"].shape == (B, T_max)
+        assert batch["stance_embs"].shape == (B, K_max, embed_dim)
+        assert batch["rho_0"].shape == (B, K_max, K_max)
+
+
+def test_unroll_sequence():
+    """Test that unroll_sequence runs without error and produces valid rhos."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        data_path = Path(tmpdir) / "test_data.jsonl"
+        synthetic = create_synthetic_data(num_questions=2, sequences_per_question=1)
+        write_jsonl(synthetic, data_path)
+
+        encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+        ds = BeliefDataset(str(data_path), encoder, split="train", val_ratio=0.0, seed=42)
+
+        loader = DataLoader(ds, batch_size=2, collate_fn=collate_fn, shuffle=False)
+        batch = next(iter(loader))
+
+        config = TrainConfig(device="cpu", strength_cap=0.9)
+
+        unrolled = unroll_sequence(encoder, batch, config)
+
+        # Check outputs
+        assert "rho_sequence" in unrolled
+        assert "strengths" in unrolled
+        assert "born_probs" in unrolled
+        assert "final_probs" in unrolled
+
+        B = batch["arg_embs"].shape[0]
+        T_max = batch["arg_embs"].shape[1]
+        K_max = 5
+
+        assert unrolled["rho_sequence"].shape == (B, T_max, K_max, K_max)
+        assert unrolled["strengths"].shape == (B, T_max)
+        assert unrolled["born_probs"].shape == (B, T_max)
+        assert unrolled["final_probs"].shape == (B, K_max)
+
+        # Check final probs sum to 1
+        for b in range(B):
+            assert abs(unrolled["final_probs"][b].sum().item() - 1.0) < 1e-4
+
+        # Check strengths are capped
+        assert (unrolled["strengths"] <= config.strength_cap + 1e-5).all()
+
+
+def test_loss_decreases():
+    """Test that loss decreases over 30 steps on synthetic data.
+    Compare mean of first 5 steps to mean of last 5 steps to reduce noise.
+    """
+    with tempfile.TemporaryDirectory() as tmpdir:
+        data_path = Path(tmpdir) / "test_data.jsonl"
+        # Use more questions to get more training data
+        synthetic = create_synthetic_data(num_questions=10, sequences_per_question=3)
+        write_jsonl(synthetic, data_path)
+
+        encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+        train_ds = BeliefDataset(str(data_path), encoder, split="train", val_ratio=0.2, seed=42)
+        val_ds = BeliefDataset(str(data_path), encoder, split="val", val_ratio=0.2, seed=42)
+
+        train_loader = DataLoader(train_ds, batch_size=4, collate_fn=collate_fn, shuffle=True)
+        val_loader = DataLoader(val_ds, batch_size=4, collate_fn=collate_fn, shuffle=False)
+
+        config = TrainConfig(
+            device="cpu",
+            epochs=10,
+            batch_size=4,
+            lr=3e-3,  # Higher LR for faster convergence in test
+            grad_clip=1.0,
+            strength_cap=0.9,
+        )
+
+        optimizer = torch.optim.AdamW(encoder.parameters(), lr=config.lr, weight_decay=config.weight_decay)
+
+        encoder.train()
+        losses = []
+        step = 0
+
+        # Loop through multiple epochs to get enough steps
+        for epoch in range(config.epochs):
+            for batch in train_loader:
+                if step >= 30:
+                    break
+
+                for key, val in batch.items():
+                    if isinstance(val, torch.Tensor):
+                        batch[key] = val.to("cpu")
+
+                optimizer.zero_grad()
+                unrolled = unroll_sequence(encoder, batch, config)
+
+                # Use compute_losses for proper loss computation
+                loss, _ = compute_losses(encoder, batch, unrolled, config)
+
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(encoder.parameters(), config.grad_clip)
+                optimizer.step()
+
+                losses.append(loss.item())
+                step += 1
+
+            if step >= 30:
+                break
+
+        # Check loss decreases by >20% (synthetic data may have less clean convergence)
+        assert len(losses) >= 30, f"Only got {len(losses)} steps, need 30"
+        initial_loss = losses[0]
+        final_loss = losses[-1]
+        assert not (initial_loss != initial_loss or final_loss != final_loss), f"Loss is NaN: initial={initial_loss}, final={final_loss}"
+        # Compare mean of first 5 to mean of last 5 to reduce noise
+        early_mean = sum(losses[:5]) / 5
+        late_mean = sum(losses[-5:]) / 5
+        reduction = (early_mean - late_mean) / early_mean
+        assert reduction > 0.2, f"Loss reduction {reduction:.2%} not > 20% (early_mean={early_mean:.4f}, late_mean={late_mean:.4f})"
+
+
+def test_order_pair_training_reaches_tv():
+    """Test that a should_differ=True pair reaches TV above 0.05 after training."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        data_path = Path(tmpdir) / "test_data.jsonl"
+        # Create data with one question with order pairs
+        synthetic = create_synthetic_data(num_questions=1, sequences_per_question=2)
+        write_jsonl(synthetic, data_path)
+
+        encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+
+        # Create pair-mode datasets
+        train_pair_ds = BeliefDataset(str(data_path), encoder, K_max=5, split="train", val_ratio=0.0, seed=42, device="cpu", pair_mode=True)
+        val_pair_ds = BeliefDataset(str(data_path), encoder, K_max=5, split="val", val_ratio=0.0, seed=42, device="cpu", pair_mode=True)
+
+        if len(train_pair_ds) == 0:
+            # No order pairs in this test data
+            return
+
+        train_pair_loader = DataLoader(train_pair_ds, batch_size=2, collate_fn=collate_pair_fn, shuffle=True)
+        val_pair_loader = DataLoader(val_pair_ds, batch_size=2, collate_fn=collate_pair_fn, shuffle=False)
+
+        config = TrainConfig(
+            device="cpu",
+            epochs=5,
+            batch_size=2,
+            lr=3e-3,
+            grad_clip=1.0,
+            strength_cap=0.9,
+            order_loss_weight=1.0,
+            pair_every_n_steps=1,
+        )
+
+        optimizer = torch.optim.AdamW(encoder.parameters(), lr=config.lr, weight_decay=config.weight_decay)
+
+        encoder.train()
+        for epoch in range(config.epochs):
+            for batch in train_pair_loader:
+                for key, val in batch.items():
+                    if isinstance(val, torch.Tensor):
+                        batch[key] = val.to("cpu")
+
+                optimizer.zero_grad()
+                unrolled_pair = unroll_sequence_pair(encoder, batch, config)
+                loss, _ = compute_losses_pair(encoder, batch, unrolled_pair, config)
+
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(encoder.parameters(), config.grad_clip)
+                optimizer.step()
+
+        # Evaluate on validation pair
+        encoder.eval()
+        with torch.no_grad():
+            for batch in val_pair_loader:
+                for key, val in batch.items():
+                    if isinstance(val, torch.Tensor):
+                        batch[key] = val.to("cpu")
+                unrolled_pair = unroll_sequence_pair(encoder, batch, config)
+                final_probs_a = unrolled_pair["final_probs_a"]
+                final_probs_b = unrolled_pair["final_probs_b"]
+                tv = 0.5 * (final_probs_a - final_probs_b).abs().sum(dim=-1)
+                # Check that should_differ pairs have TV > 0.05
+                should_differ = batch["should_differ"]
+                if should_differ.any():
+                    avg_tv = tv[should_differ].mean().item()
+                    assert avg_tv > 0.05, f"should_differ pair TV={avg_tv:.4f} not > 0.05"
+
+
+def test_identical_sequences_give_zero_tv():
+    """Test that identical sequences A=B give TV of about 0 in train mode (catches dropout bug)."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        data_path = Path(tmpdir) / "test_data.jsonl"
+        # Create data with identical sequences
+        synthetic = create_synthetic_data(num_questions=1, sequences_per_question=2)
+        # Make sequences identical
+        synthetic[0]["sequences"][1] = synthetic[0]["sequences"][0].copy()
+        synthetic[0]["sequences"][1]["seq_idx"] = 1
+        synthetic[0]["order_pairs"] = [{
+            "seq_a": 0,
+            "seq_b": 1,
+            "should_differ": False,
+            "min_tv_gap": 0.0,
+        }]
+        write_jsonl(synthetic, data_path)
+
+        encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+
+        train_pair_ds = BeliefDataset(str(data_path), encoder, K_max=5, split="train", val_ratio=0.0, seed=42, device="cpu", pair_mode=True)
+
+        if len(train_pair_ds) == 0:
+            return
+
+        train_pair_loader = DataLoader(train_pair_ds, batch_size=1, collate_fn=collate_pair_fn, shuffle=False)
+
+        config = TrainConfig(
+            device="cpu",
+            epochs=1,
+            batch_size=1,
+            lr=3e-3,
+            grad_clip=1.0,
+            strength_cap=0.9,
+            order_loss_weight=1.0,
+        )
+
+        encoder.train()
+        with torch.no_grad():
+            for batch in train_pair_loader:
+                for key, val in batch.items():
+                    if isinstance(val, torch.Tensor):
+                        batch[key] = val.to("cpu")
+                unrolled_pair = unroll_sequence_pair(encoder, batch, config)
+                final_probs_a = unrolled_pair["final_probs_a"]
+                final_probs_b = unrolled_pair["final_probs_b"]
+                tv = 0.5 * (final_probs_a - final_probs_b).abs().sum(dim=-1)
+                # Identical sequences should have TV ≈ 0
+                # This test catches the dropout bug where encoder gives different M for same argument
+                assert tv.item() < 0.01, f"Identical sequences gave TV={tv.item():.4f}, expected ~0"
+
+
+def test_mixed_k_masked_kl():
+    """Test that a question with K=3 padded to 5 gives the same masked KL as unpadded."""
+    from belief.train import _masked_kl_div
+    import torch
+
+    # K=3 unpadded
+    p3 = torch.tensor([[0.3, 0.4, 0.3]])
+    q3 = torch.tensor([[0.35, 0.35, 0.3]])
+    mask3 = torch.tensor([[True, True, True]])
+
+    kl3 = _masked_kl_div(p3, q3, mask3, eps=0.02).item()
+
+    # K=3 padded to 5
+    p5 = torch.tensor([[0.3, 0.4, 0.3, 0.0, 0.0]])
+    q5 = torch.tensor([[0.35, 0.35, 0.3, 0.0, 0.0]])
+    mask5 = torch.tensor([[True, True, True, False, False]])
+
+    kl5 = _masked_kl_div(p5, q5, mask5, eps=0.02).item()
+
+    # They should be very close (same effective K=3)
+    assert abs(kl3 - kl5) < 1e-4, f"KL for K=3 ({kl3:.6f}) != KL for K=3 padded to 5 ({kl5:.6f})"
+
+
+def test_checkpoint_reload():
+    """Test that saved checkpoint reloads and reproduces val metrics."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        data_path = Path(tmpdir) / "test_data.jsonl"
+        synthetic = create_synthetic_data(num_questions=3, sequences_per_question=1)
+        write_jsonl(synthetic, data_path)
+
+        encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+        train_ds = BeliefDataset(str(data_path), encoder, split="train", val_ratio=0.33, seed=42)
+        val_ds = BeliefDataset(str(data_path), encoder, split="val", val_ratio=0.33, seed=42)
+
+        train_loader = DataLoader(train_ds, batch_size=2, collate_fn=collate_fn, shuffle=False)
+        val_loader = DataLoader(val_ds, batch_size=2, collate_fn=collate_fn, shuffle=False)
+
+        config = TrainConfig(
+            device="cpu",
+            epochs=2,
+            batch_size=2,
+            lr=3e-3,
+            checkpoint_dir=str(Path(tmpdir) / "checkpoints"),
+            strength_cap=0.9,
+        )
+
+        # Train for a few epochs
+        results = train(encoder, train_loader, val_loader, config)
+
+        # Load checkpoint
+        checkpoint_path = Path(config.checkpoint_dir) / "best_model.pt"
+        assert checkpoint_path.exists()
+
+        checkpoint = torch.load(checkpoint_path, map_location="cpu")
+        encoder2 = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+        encoder2.load_state_dict(checkpoint["model_state_dict"])
+
+        # Evaluate both
+        encoder.eval()
+        encoder2.eval()
+
+        metrics1 = evaluate(encoder, val_loader, config)
+        metrics2 = evaluate(encoder2, val_loader, config)
+
+        # Should match closely
+        for key in metrics1:
+            if key in metrics2:
+                diff = abs(metrics1[key] - metrics2[key])
+                assert diff < 1e-4, f"Mismatch in {key}: {metrics1[key]} vs {metrics2[key]}"
+
+
+def test_reproducibility():
+    """Test that same seed gives same results."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        data_path = Path(tmpdir) / "test_data.jsonl"
+        synthetic = create_synthetic_data(num_questions=3, sequences_per_question=1)
+        write_jsonl(synthetic, data_path)
+
+        def run_training(seed: int):
+            torch.manual_seed(seed)
+            encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+            train_ds = BeliefDataset(str(data_path), encoder, split="train", val_ratio=0.33, seed=seed)
+            val_ds = BeliefDataset(str(data_path), encoder, split="val", val_ratio=0.33, seed=seed)
+
+            train_loader = DataLoader(train_ds, batch_size=2, collate_fn=collate_fn, shuffle=False)
+            val_loader = DataLoader(val_ds, batch_size=2, collate_fn=collate_fn, shuffle=False)
+
+            config = TrainConfig(
+                device="cpu",
+                epochs=1,
+                batch_size=2,
+                lr=3e-3,
+                seed=seed,
+                strength_cap=0.9,
+            )
+
+            optimizer = torch.optim.AdamW(encoder.parameters(), lr=config.lr, weight_decay=config.weight_decay)
+
+            encoder.train()
+            for batch in train_loader:
+                for key, val in batch.items():
+                    if isinstance(val, torch.Tensor):
+                        batch[key] = val.to("cpu")
+
+                optimizer.zero_grad()
+                unrolled = unroll_sequence(encoder, batch, config)
+                loss, _ = compute_losses(encoder, batch, unrolled, config)
+                loss.backward()
+                optimizer.step()
+
+            encoder.eval()
+            return evaluate(encoder, val_loader, config)
+
+        metrics1 = run_training(42)
+        metrics2 = run_training(42)
+
+        for key in metrics1:
+            diff = abs(metrics1[key] - metrics2[key])
+            assert diff < 1e-5, f"Non-reproducible {key}: {metrics1[key]} vs {metrics2[key]}"
+
+
+def test_commutative_encoder():
+    """Test that commutative encoder produces diagonal M."""
+    encoder = CommutativeEncoder(embed_dim=384, K_max=5)
+    arg_emb = torch.randn(384)
+    stance_embs = torch.randn(5, 384)
+    stance_mask = torch.ones(5, dtype=torch.bool)
+
+    M, diag = encoder(arg_emb, stance_embs, stance_mask)
+
+    # M should be diagonal
+    assert M.shape == (5, 5)
+    assert M.dtype == torch.complex64
+
+    # Off-diagonal should be zero
+    off_diag = M - torch.diag(torch.diag(M))
+    assert off_diag.abs().max() < 1e-6
+
+    # Diagonal should be real and in (0, 1]
+    diag_vals = torch.diag(M).real
+    assert (diag_vals > 0).all()
+    assert (diag_vals <= 1.0).all()
+
+
+def test_evaluate_runs():
+    """Test that evaluate runs without error."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        data_path = Path(tmpdir) / "test_data.jsonl"
+        synthetic = create_synthetic_data(num_questions=3, sequences_per_question=1)
+        write_jsonl(synthetic, data_path)
+
+        encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+        val_ds = BeliefDataset(str(data_path), encoder, split="val", val_ratio=0.33, seed=42)
+        val_loader = DataLoader(val_ds, batch_size=2, collate_fn=collate_fn, shuffle=False)
+
+        config = TrainConfig(device="cpu", strength_cap=0.9)
+
+        metrics = evaluate(encoder, val_loader, config)
+
+        expected_keys = [
+            "val_mean_kl", "val_final_kl", "val_argmax_acc",
+            "val_neutral_tv", "val_mean_entropy",
+            "val_mean_strength", "val_mean_born"
+        ]
+        for key in expected_keys:
+            assert key in metrics
+            assert isinstance(metrics[key], float)
+
+
+if __name__ == "__main__":
+    # Run tests manually if not using pytest
+    test_dataset_loads_and_splits()
+    print("test_dataset_loads_and_splits passed")
+
+    test_dataset_getitem()
+    print("test_dataset_getitem passed")
+
+    test_collate_fn()
+    print("test_collate_fn passed")
+
+    test_unroll_sequence()
+    print("test_unroll_sequence passed")
+
+    test_loss_decreases()
+    print("test_loss_decreases passed")
+
+    test_checkpoint_reload()
+    print("test_checkpoint_reload passed")
+
+    test_reproducibility()
+    print("test_reproducibility passed")
+
+    test_commutative_encoder()
+    print("test_commutative_encoder passed")
+
+    test_evaluate_runs()
+    print("test_evaluate_runs passed")
+
+    print("\nAll tests passed!")
