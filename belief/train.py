@@ -66,6 +66,7 @@ class BeliefDataset(Dataset):
         embed_cache_dir: str | Path | None = None,
         device: torch.device | str = "cpu",
         pair_mode: bool = False,
+        init_coherence: float = 0.0,
     ):
         """
         Initialize the dataset.
@@ -80,6 +81,8 @@ class BeliefDataset(Dataset):
             embed_cache_dir: Directory for embedding cache.
             device: Device for tensors.
             pair_mode: If True, returns order pairs instead of single sequences.
+            init_coherence: Initial coherence for the density matrix (default 0.0).
+                0.0 = fully mixed state, 1.0 = pure state.
         """
         self.data_path = Path(data_path)
         self.encoder = encoder
@@ -89,6 +92,7 @@ class BeliefDataset(Dataset):
         self.seed = seed
         self.device = torch.device(device)
         self.pair_mode = pair_mode
+        self.init_coherence = init_coherence
 
         # Load and split data by question
         self.questions = self._load_and_split()
@@ -229,7 +233,7 @@ class BeliefDataset(Dataset):
             prior = F.pad(prior, (0, K_max - K), value=0.0)
 
         # Initial state
-        rho_0 = init_state(K_max, prior=prior, device=self.device)  # (K_max, K_max)
+        rho_0 = init_state(K_max, prior=prior, coherence=self.init_coherence, device=self.device)  # (K_max, K_max)
 
         # Process arguments in order
         arg_order = sequence["order"]  # list of arg ids
@@ -313,7 +317,7 @@ class BeliefDataset(Dataset):
             prior = F.pad(prior, (0, K_max - K), value=0.0)
 
         # Initial state
-        rho_0 = init_state(K_max, prior=prior, device=self.device)  # (K_max, K_max)
+        rho_0 = init_state(K_max, prior=prior, coherence=self.init_coherence, device=self.device)  # (K_max, K_max)
 
         # Get sequences A and B
         seq_a_idx = pair["seq_a"]
@@ -922,7 +926,7 @@ def compute_losses_pair(
         min_tv_gap = batch["min_tv_gap"]  # Per-pair tensor
 
         loss_order, parts = order_loss(final_probs_a, final_probs_b, should_differ, min_tv_gap)
-        all_parts.update({f"order_{k}": v for k, v in parts.items()})
+        all_parts["order_loss"] = parts["order_loss"]
         total_loss = total_loss + config.order_loss_weight * loss_order
 
         # Log order TV for should_differ=True and False separately
@@ -1340,14 +1344,21 @@ def train(
             for k, v in parts.items():
                 if k not in epoch_parts:
                     epoch_parts[k] = []
-                epoch_parts[k].append(v.item() if isinstance(v, Tensor) else v)
+                if isinstance(v, Tensor):
+                    if v.numel() != 1:
+                        continue
+                    v = v.item()
+                epoch_parts[k].append(v)
 
             global_step += 1
 
-            if global_step % config.log_interval == 0:
+            # Per-step logging only if verbose
+            if config.verbose and global_step % config.log_interval == 0:
                 log_msg = f"Epoch {epoch+1}/{config.epochs} | Step {batch_idx+1}/{len(train_loader)} | Loss: {loss.item():.4f}"
                 for k, v in parts.items():
                     if isinstance(v, Tensor):
+                        if v.numel() != 1:
+                            continue
                         log_msg += f" | {k}: {v.item():.4f}"
                     else:
                         log_msg += f" | {k}: {v:.4f}"
@@ -1372,24 +1383,26 @@ def train(
         }
         history.append(epoch_log)
 
-        # Print epoch summary
-        print(f"\nEpoch {epoch+1}/{config.epochs} Summary:")
-        print(f"  Train Loss: {epoch_log['train_loss']:.4f}")
-        print(f"  Val Final KL: {val_metrics['val_final_kl']:.4f}")
-        print(f"  Val Argmax Acc: {val_metrics['val_argmax_acc']:.4f}")
-        print(f"  Val Neutral TV: {val_metrics['val_neutral_tv']:.4f}")
-        print(f"  Val Mean Entropy: {val_metrics['val_mean_entropy']:.4f}")
-        print(f"  Val Mean Strength: {val_metrics['val_mean_strength']:.4f}")
-        print(f"  Val Mean Born: {val_metrics['val_mean_born']:.4f}")
-        if "val_order_gap" in val_metrics:
-            print(f"  Val Order Gap: {val_metrics['val_order_gap']:.4f}")
-            print(f"  Val Order Leak: {val_metrics['val_order_leak']:.4f}")
+        # Print epoch summary only at log_every interval or final epoch
+        is_final_epoch = (epoch == config.epochs - 1) or (patience_counter >= config.patience - 1)
+        if (epoch + 1) % config.log_every == 0 or is_final_epoch:
+            print(f"\nEpoch {epoch+1}/{config.epochs} Summary:")
+            print(f"  Train Loss: {epoch_log['train_loss']:.4f}")
+            print(f"  Val Final KL: {val_metrics['val_final_kl']:.4f}")
+            print(f"  Val Argmax Acc: {val_metrics['val_argmax_acc']:.4f}")
+            print(f"  Val Neutral TV: {val_metrics['val_neutral_tv']:.4f}")
+            print(f"  Val Mean Entropy: {val_metrics['val_mean_entropy']:.4f}")
+            print(f"  Val Mean Strength: {val_metrics['val_mean_strength']:.4f}")
+            print(f"  Val Mean Born: {val_metrics['val_mean_born']:.4f}")
+            if "val_order_gap" in val_metrics:
+                print(f"  Val Order Gap: {val_metrics['val_order_gap']:.4f}")
+                print(f"  Val Order Leak: {val_metrics['val_order_leak']:.4f}")
 
-        # Anti-gaming check
-        if val_metrics["val_mean_strength"] > 0.8 and val_metrics["val_mean_born"] < 0.05:
+        # Anti-gaming check (only print when epoch summary is printed)
+        if ((epoch + 1) % config.log_every == 0 or is_final_epoch) and val_metrics["val_mean_strength"] > 0.8 and val_metrics["val_mean_born"] < 0.05:
             print("  WARNING: High strength but low Born probability - possible gaming!")
 
-        # CSV logging - open file only for this write
+        # CSV logging - open file only for this write (always log every epoch)
         with open(csv_path, "a", newline="") as csv_file:
             if not csv_initialized:
                 fieldnames = list(epoch_log.keys())
@@ -1596,6 +1609,13 @@ def main():
     parser.add_argument("--wandb-project", type=str, default="reflective-reasoner")
     parser.add_argument("--wandb-entity", type=str, default=None)
     parser.add_argument("--no-baseline", action="store_true", help="Skip baseline comparison")
+    parser.add_argument("--patience", type=int, default=10, help="Early stopping patience")
+    parser.add_argument("--pair-every", type=int, default=5, help="Train on order pairs every N steps")
+    parser.add_argument("--val-on-train", action="store_true", help="Evaluate on the training questions (for overfit checks)")
+    parser.add_argument("--strength-init", type=float, default=0.05, help="Initial strength for encoder (default 0.05)")
+    parser.add_argument("--init-coherence", type=float, default=0.0, help="Initial coherence for belief state (default 0.0)")
+    parser.add_argument("--log-every", type=int, default=10, help="Print epoch summary every N epochs (default 10)")
+    parser.add_argument("--verbose", action="store_true", help="Print per-step training logs")
 
     args = parser.parse_args()
 
@@ -1616,7 +1636,14 @@ def main():
         wandb_project=args.wandb_project,
         wandb_entity=args.wandb_entity,
         run_baseline=not args.no_baseline,
+        patience=args.patience,
+        pair_every_n_steps=args.pair_every,
+        log_every=args.log_every,
+        verbose=args.verbose,
     )
+
+    # Validation split: "val" by default, "train" if --val-on-train for overfit checks
+    val_split = "train" if args.val_on_train else "val"
 
     # Create encoder
     # Need embed_dim from data; we'll load a sample first
@@ -1628,14 +1655,15 @@ def main():
         embed_dim=embed_dim,
         K_max=K_max,
         mode=args.mode,
+        strength_init=args.strength_init,
     )
 
     # Create datasets
     train_dataset = BeliefDataset(
-        args.data, encoder, K_max=K_max, split="train", seed=args.seed, device=args.device
+        args.data, encoder, K_max=K_max, split="train", seed=args.seed, device=args.device, init_coherence=args.init_coherence
     )
     val_dataset = BeliefDataset(
-        args.data, encoder, K_max=K_max, split="val", seed=args.seed, device=args.device
+        args.data, encoder, K_max=K_max, split=val_split, seed=args.seed, device=args.device, init_coherence=args.init_coherence
     )
 
     print(f"Train sequences: {len(train_dataset)}")
@@ -1669,10 +1697,10 @@ def main():
 
     if has_order_pairs:
         train_pair_dataset = BeliefDataset(
-            args.data, encoder, K_max=K_max, split="train", seed=args.seed, device=args.device, pair_mode=True
+            args.data, encoder, K_max=K_max, split="train", seed=args.seed, device=args.device, pair_mode=True, init_coherence=args.init_coherence
         )
         val_pair_dataset = BeliefDataset(
-            args.data, encoder, K_max=K_max, split="val", seed=args.seed, device=args.device, pair_mode=True
+            args.data, encoder, K_max=K_max, split=val_split, seed=args.seed, device=args.device, pair_mode=True, init_coherence=args.init_coherence
         )
 
         print(f"Train order pairs: {len(train_pair_dataset)}")

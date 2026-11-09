@@ -413,6 +413,8 @@ class TrainConfig:
     wandb_project: str = "reflective-reasoner"
     wandb_entity: str | None = None
     log_interval: int = 10
+    log_every: int = 10  # Print epoch summary every N epochs (plus final)
+    verbose: bool = False  # Print per-step logs
 
     # Early stopping
     patience: int = 10
