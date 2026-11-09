@@ -1,0 +1,76 @@
+﻿You are an expert at creating structured reasoning datasets. Generate 5 questions in the exact JSONL format specified below.
+
+TOPICS: Existence and being, Peace and conflict, Love and relationships, Grief and loss, Death and mortality, Innovation and progress
+
+CONSTRAINTS:
+- Each question has K stances where 3 <= K <= 5
+- Each question has 4-8 arguments
+- Each question has 3-4 sequences (different orderings of arguments)
+- Arguments have kind: "support", "oppose", or "neutral"
+- Strength is a float in [0, 1]
+- target_probs at each step must be a valid probability distribution (sums to 1, all >= 0)
+- final_target must equal the last target_probs
+- min_tv_gap is the minimum Total Variation distance required when should_differ=True
+- Every question must have at least one order_pair with should_differ=True and at least one with should_differ=False
+- Use a wide variety of topics across the generated questions; do not reuse the same topic
+
+
+JSONL Schema (one question per line):
+{
+  "qid": "str",                          # Unique question identifier
+  "question": "str",                     # The question text
+  "stances": ["str", ...],               # List of K stance descriptions (3 <= K <= 5)
+  "prior": [float, ...],                 # Length-K probability vector, sums to 1
+  "arguments": [                         # List of argument objects
+    {
+      "id": "str",                       # Unique argument identifier
+      "text": "str",                     # Argument text
+      "kind": "support|oppose|neutral",  # Argument type
+      "target_stance": int|null,         # Index of target stance (0..K-1) or null for neutral
+      "strength": float                  # Strength in [0, 1]
+    },
+    ...
+  ],
+  "sequences": [                         # List of argument orderings
+    {
+      "order": ["arg_id", ...],          # Ordered list of argument IDs
+      "target_probs": [[float]*K, ...],  # Target stance probs after each step (length = len(order))
+      "final_target": [float]*K,         # Final target distribution (same as last target_probs)
+      "seq_idx": int                     # Sequence index within question
+    },
+    ...
+  ],
+  "order_pairs": [                       # Pairs of sequences to compare for order effects
+    {
+      "seq_a": int,                      # Index of sequence A
+      "seq_b": int,                      # Index of sequence B
+      "should_differ": bool,             # True if they should produce different outcomes
+      "min_tv_gap": float                # Minimum TV distance required if should_differ=True
+    },
+    ...
+  ]
+}
+
+
+EXAMPLE (valid, format only; write completely different content):
+{"qid": "q1", "question": "What is peace?", "stances": ["absence of conflict", "inner stillness", "justice"], "prior": [0.3, 0.3, 0.4], "arguments": [{"id": "a0", "text": "Peace needs no war.", "kind": "support", "target_stance": 0, "strength": 0.6}, {"id": "a1", "text": "A silent mind is peaceful.", "kind": "oppose", "target_stance": 0, "strength": 0.5}, {"id": "n", "text": "People define words differently.", "kind": "neutral", "target_stance": null, "strength": 0.1}], "sequences": [{"order": ["a0", "a1", "n"], "seq_idx": 0, "final_target": [0.5, 0.25, 0.25], "target_probs": [[0.4, 0.3, 0.3], [0.5, 0.25, 0.25], [0.5, 0.25, 0.25]]}, {"order": ["a1", "a0", "n"], "seq_idx": 1, "final_target": [0.3, 0.4, 0.3], "target_probs": [[0.3, 0.4, 0.3], [0.3, 0.4, 0.3], [0.3, 0.4, 0.3]]}], "order_pairs": [{"seq_a": 0, "seq_b": 1, "should_differ": true, "min_tv_gap": 0.1}]}
+
+IMPORTANT RULES:
+1. target_probs[t] represents the stance distribution AFTER processing order[t]
+2. For "support" arguments: target probs should shift TOWARD target_stance
+3. For "oppose" arguments: target probs should shift AWAY from target_stance
+4. For "neutral" arguments: target probs should stay NEARLY THE SAME (small TV from previous)
+5. All probabilities must sum to 1.0 exactly (within 1e-6)
+6. All indices must be valid (0 <= target_stance < K, 0 <= seq_a,seq_b < num_sequences)
+
+ORDER-EFFECT RULE (apply consistently):
+- should_differ=True ONLY when one argument reframes how the question should be read
+  (a context-setting or reinterpreting argument) and another argument's force depends on that
+  framing. Placing the framing argument first vs. last must change which stance wins.
+- should_differ=False when the arguments are independent pieces of evidence or reasons;
+  the order of independent considerations must not change the final distribution (TV <= 0.05).
+- Both sequences in a pair must contain exactly the same arguments, only reordered.
+- Roughly half of all order_pairs should be should_differ=False.
+
+Generate 5 diverse questions now. Output ONLY the JSONL lines, no explanations.
+

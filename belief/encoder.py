@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -59,6 +60,7 @@ class ArgumentEncoder(nn.Module):
         mode: str = "soft_projector",
         complex_dtype: torch.dtype = torch.complex64,
         dropout: float = 0.1,
+        strength_init: float = 0.05,
     ) -> None:
         """
         Initialize the ArgumentEncoder.
@@ -72,6 +74,8 @@ class ArgumentEncoder(nn.Module):
             mode: "soft_projector" (stable, default) or "full_psd" (ablation).
             complex_dtype: Complex dtype for outputs (default torch.complex64).
             dropout: Dropout probability for MLP layers.
+            strength_init: Initial strength value (default 0.05). Controls how close
+                the initial measurement operator is to identity.
         """
         super().__init__()
 
@@ -86,6 +90,7 @@ class ArgumentEncoder(nn.Module):
         self.mode = mode
         self.complex_dtype = complex_dtype
         self.dropout = dropout
+        self.strength_init = strength_init
 
         # Shared MLP for stance relevance logits (r_k)
         # Input: [arg_emb ; stance_emb_k ; arg_emb * stance_emb_k] -> 3 * embed_dim
@@ -155,10 +160,10 @@ class ArgumentEncoder(nn.Module):
 
     def _init_weights(self) -> None:
         """Initialize weights for stable early training (strength ~ 0.05)."""
-        # Initialize strength head bias to produce s ~ 0.05 after sigmoid
-        # sigmoid(x) = 0.05 => x = log(0.05 / 0.95) ≈ -2.94
-        # Also zero the weight so initial s is near 0.05 for all inputs, not input-dependent
-        strength_bias = -2.944
+        # Initialize strength head bias to produce s ~ strength_init after sigmoid
+        # sigmoid(x) = strength_init => x = log(strength_init / (1 - strength_init))
+        # Also zero the weight so initial s is near strength_init for all inputs, not input-dependent
+        strength_bias = math.log(self.strength_init / (1 - self.strength_init))
         with torch.no_grad():
             # Find the last Linear layer in strength_head
             for m in self.strength_head.modules():

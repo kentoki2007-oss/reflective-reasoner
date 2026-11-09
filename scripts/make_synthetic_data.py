@@ -68,7 +68,7 @@ JSONL Schema (one question per line):
 # -----------------------------------------------------------------------------
 
 def build_generation_prompt(
-    num_questions: int = 10,
+    num_questions: int = 5,
     min_stances: int = 3,
     max_stances: int = 5,
     min_arguments: int = 4,
@@ -105,6 +105,28 @@ def build_generation_prompt(
 
     topic_str = ", ".join(topics)
 
+    # Example row (from tests/test_make_synthetic_data.py:good_row())
+    example_row = {
+        "qid": "q1",
+        "question": "What is peace?",
+        "stances": ["absence of conflict", "inner stillness", "justice"],
+        "prior": [0.3, 0.3, 0.4],
+        "arguments": [
+            {"id": "a0", "text": "Peace needs no war.", "kind": "support", "target_stance": 0, "strength": 0.6},
+            {"id": "a1", "text": "A silent mind is peaceful.", "kind": "oppose", "target_stance": 0, "strength": 0.5},
+            {"id": "n", "text": "People define words differently.", "kind": "neutral", "target_stance": None, "strength": 0.1},
+        ],
+        "sequences": [
+            {"order": ["a0", "a1", "n"], "seq_idx": 0, "final_target": [0.5, 0.25, 0.25],
+             "target_probs": [[0.4, 0.3, 0.3], [0.5, 0.25, 0.25], [0.5, 0.25, 0.25]]},
+            {"order": ["a1", "a0", "n"], "seq_idx": 1, "final_target": [0.3, 0.4, 0.3],
+             "target_probs": [[0.3, 0.4, 0.3], [0.3, 0.4, 0.3], [0.3, 0.4, 0.3]]},
+        ],
+        "order_pairs": [{"seq_a": 0, "seq_b": 1, "should_differ": True, "min_tv_gap": 0.1}],
+    }
+    import json
+    example_json = json.dumps(example_row)
+
     prompt = f"""You are an expert at creating structured reasoning datasets. Generate {num_questions} questions in the exact JSONL format specified below.
 
 TOPICS: {topic_str}
@@ -112,25 +134,36 @@ TOPICS: {topic_str}
 CONSTRAINTS:
 - Each question has K stances where {min_stances} <= K <= {max_stances}
 - Each question has {min_arguments}-{max_arguments} arguments
-- Each question has {min_sequences}-{max_sequences} sequences (different orderings of arguments)
+- Each question has 3-4 sequences (different orderings of arguments)
 - Arguments have kind: "support", "oppose", or "neutral"
 - Strength is a float in [0, 1]
 - target_probs at each step must be a valid probability distribution (sums to 1, all >= 0)
 - final_target must equal the last target_probs
-- order_pairs compare sequences: should_differ=True means order matters (quantum interference), False means order shouldn't matter (commutative)
 - min_tv_gap is the minimum Total Variation distance required when should_differ=True
+- Every question must have at least one order_pair with should_differ=True and at least one with should_differ=False
+- Use a wide variety of topics across the generated questions; do not reuse the same topic
 
 {SCHEMA_DESCRIPTION}
+
+EXAMPLE (valid, format only; write completely different content):
+{example_json}
 
 IMPORTANT RULES:
 1. target_probs[t] represents the stance distribution AFTER processing order[t]
 2. For "support" arguments: target probs should shift TOWARD target_stance
 3. For "oppose" arguments: target probs should shift AWAY from target_stance
 4. For "neutral" arguments: target probs should stay NEARLY THE SAME (small TV from previous)
-5. Order effects: When should_differ=True, the two sequences should have DIFFERENT final_targets (TV >= min_tv_gap)
-6. When should_differ=False, the two sequences should have SIMILAR final_targets (TV small)
-7. All probabilities must sum to 1.0 exactly (within 1e-6)
-8. All indices must be valid (0 <= target_stance < K, 0 <= seq_a,seq_b < num_sequences)
+5. All probabilities must sum to 1.0 exactly (within 1e-6)
+6. All indices must be valid (0 <= target_stance < K, 0 <= seq_a,seq_b < num_sequences)
+
+ORDER-EFFECT RULE (apply consistently):
+- should_differ=True ONLY when one argument reframes how the question should be read
+  (a context-setting or reinterpreting argument) and another argument's force depends on that
+  framing. Placing the framing argument first vs. last must change which stance wins.
+- should_differ=False when the arguments are independent pieces of evidence or reasons;
+  the order of independent considerations must not change the final distribution (TV <= 0.05).
+- Both sequences in a pair must contain exactly the same arguments, only reordered.
+- Roughly half of all order_pairs should be should_differ=False.
 
 Generate {num_questions} diverse questions now. Output ONLY the JSONL lines, no explanations.
 """
@@ -238,6 +271,7 @@ def validate_row(row: dict[str, Any]) -> ValidationResult:
                 errors.append(f"Sequence {s_idx}: missing {field_name}")
 
         if missing_fields:
+            seq_order_ids.append(None)  # Keep alignment with sequence indices
             continue  # Skip rest of validation for this sequence
 
         order = seq["order"]
@@ -267,16 +301,20 @@ def validate_row(row: dict[str, Any]) -> ValidationResult:
         # Final target matches last target_probs
         if target_probs:
             last_tp = target_probs[-1]
-            for k in range(K):
-                if abs(last_tp[k] - final_target[k]) > 1e-6:
-                    errors.append(f"Sequence {s_idx}: final_target[{k}]={final_target[k]:.6f} != last target_probs[{k}]={last_tp[k]:.6f}")
+            if len(last_tp) == K and len(final_target) == K:
+                for k in range(K):
+                    if abs(last_tp[k] - final_target[k]) > 1e-6:
+                        errors.append(f"Sequence {s_idx}: final_target[{k}]={final_target[k]:.6f} != last target_probs[{k}]={last_tp[k]:.6f}")
 
         # Final target is valid distribution
-        ft_sum = sum(final_target)
-        if abs(ft_sum - 1.0) > 1e-6:
-            errors.append(f"Sequence {s_idx}: final_target sums to {ft_sum:.6f}")
-        if any(p < -1e-6 for p in final_target):
-            errors.append(f"Sequence {s_idx}: final_target has negative probability")
+        if len(final_target) != K:
+            errors.append(f"Sequence {s_idx}: final_target length {len(final_target)} != K={K}")
+        else:
+            ft_sum = sum(final_target)
+            if abs(ft_sum - 1.0) > 1e-6:
+                errors.append(f"Sequence {s_idx}: final_target sums to {ft_sum:.6f}")
+            if any(p < -1e-6 for p in final_target):
+                errors.append(f"Sequence {s_idx}: final_target has negative probability")
 
         seq_order_ids.append(order)
 
@@ -303,10 +341,29 @@ def validate_row(row: dict[str, Any]) -> ValidationResult:
         if min_gap < 0 or min_gap > 1:
             errors.append(f"Order pair {p_idx}: min_tv_gap={min_gap} not in [0, 1]")
 
-        # Warn if should_differ but sequences have identical orders
-        if seq_a < num_sequences and seq_b < num_sequences:
-            if seq_order_ids[seq_a] == seq_order_ids[seq_b] and pair["should_differ"]:
-                warnings.append(f"Order pair {p_idx}: sequences have identical order but should_differ=True")
+        # Check indices are valid and sequences have been validated (not None)
+        if 0 <= seq_a < num_sequences and 0 <= seq_b < num_sequences \
+                and seq_order_ids[seq_a] is not None and seq_order_ids[seq_b] is not None:
+            oa = seq_order_ids[seq_a]
+            ob = seq_order_ids[seq_b]
+
+            # Check that sequences use the same argument sets
+            if sorted(oa) != sorted(ob):
+                errors.append(f"Order pair {p_idx}: sequences use different argument sets")
+
+            # Identical order can't produce an order effect - this is a data bug
+            if oa == ob and pair["should_differ"]:
+                errors.append(f"Order pair {p_idx}: sequences have identical order but should_differ=True")
+
+            # Check order pair labels agree with their own final_targets
+            fa = row["sequences"][seq_a]["final_target"]
+            fb = row["sequences"][seq_b]["final_target"]
+            if len(fa) == K and len(fb) == K:
+                tv = 0.5 * sum(abs(x - y) for x, y in zip(fa, fb))
+                if pair["should_differ"] and tv < pair["min_tv_gap"] - 1e-6:
+                    errors.append(f"Order pair {p_idx}: should_differ but final TV {tv:.3f} < min_tv_gap")
+                if not pair["should_differ"] and tv > 0.05:
+                    errors.append(f"Order pair {p_idx}: should not differ but final TV {tv:.3f} > 0.05")
 
     valid = len(errors) == 0
     return ValidationResult(qid=qid, valid=valid, errors=errors, warnings=warnings)
@@ -346,10 +403,19 @@ def validate_file(file_path: Path) -> dict[str, Any]:
             # Check duplicate qid
             qid = row.get("qid", f"line_{line_num}")
             if qid in qids_seen:
+                invalid += 1
                 all_errors.append(f"Line {line_num}: Duplicate qid '{qid}'")
+                continue
             qids_seen.add(qid)
 
-            result = validate_row(row)
+            # Wrap validate_row in try/except to catch validator crashes
+            try:
+                result = validate_row(row)
+            except Exception as e:
+                invalid += 1
+                all_errors.append(f"{qid}: validator crashed: {e}")
+                continue
+
             if result.valid:
                 valid += 1
             else:

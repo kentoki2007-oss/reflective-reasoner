@@ -3,10 +3,10 @@
 Generalization test for Reflective Reasoner.
 
 Runs cross-validation experiments comparing quantum model variants and commutative baseline.
+All variants train through the SAME belief.train.train() path for fair comparison.
 
 Usage:
-    python scripts/run_experiment.py --data data/batch1.jsonl --cv loo --epochs 80
-    python scripts/run_experiment.py --data data/belief.jsonl --cv split --epochs 50 --seeds 5
+    python scripts/run_experiment.py --data data/batch1.jsonl --cv loo --epochs 150 --lr 3e-3 --seeds 3 --no-early-stop
 """
 
 from __future__ import annotations
@@ -55,18 +55,19 @@ from belief.train import (
 class ExperimentConfig:
     """Configuration for the experiment."""
     data_path: str
-    seeds: int = 5
-    epochs: int = 80
+    seeds: int = 3
+    epochs: int = 150
     cv: str = "loo"  # "split" or "loo"
     val_ratio: float = 0.2
     batch_size: int = 16
-    lr: float = 3e-4
+    lr: float = 3e-3
     device: str = "cpu"
     strength_cap: float = 0.9
-    patience: int = 15
+    patience: int = 0  # 0 = off
     log_every: int = 10
     verbose: bool = False
     out_dir: str = "results"
+    no_early_stop: bool = True  # Default ON for fair comparison
 
 
 # -----------------------------------------------------------------------------
@@ -80,12 +81,11 @@ class VariantConfig:
     mode: str  # "soft_projector" or "commutative"
     strength_init: float
     init_coherence: float
-    is_baseline: bool = False
 
 
 VARIANTS = [
     VariantConfig("quantum", "soft_projector", 0.5, 1.0),
-    VariantConfig("commutative", "commutative", 0.05, 0.0, is_baseline=True),
+    VariantConfig("commutative", "commutative", 0.05, 0.0),
     VariantConfig("ablation_low_strength", "soft_projector", 0.05, 0.0),
     VariantConfig("ablation_no_coherence", "soft_projector", 0.5, 0.0),
 ]
@@ -139,7 +139,7 @@ def write_jsonl(questions: list[dict], path: Path):
 
 
 # -----------------------------------------------------------------------------
-# Training and evaluation for a single variant
+# Training and evaluation for a single variant (SAME path for all)
 # -----------------------------------------------------------------------------
 
 def train_and_evaluate_variant(
@@ -149,8 +149,11 @@ def train_and_evaluate_variant(
     config: ExperimentConfig,
     tmp_dir: Path,
     seed: int,
-) -> dict[str, float]:
-    """Train a single variant and evaluate on held-out questions."""
+) -> dict[str, dict[str, float]]:
+    """
+    Train a single variant and evaluate on BOTH training and held-out questions.
+    Returns dict with 'train' and 'val' metrics.
+    """
     # Write train/val data to temporary files
     train_path = tmp_dir / "train.jsonl"
     val_path = tmp_dir / "val.jsonl"
@@ -164,14 +167,12 @@ def train_and_evaluate_variant(
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
 
-    # Create encoder
+    # Create encoder - SAME for all variants (CommutativeEncoder for commutative, ArgumentEncoder for others)
     embed_dim = 384
     K_max = 5
 
-    if variant.is_baseline:
+    if variant.mode == "commutative":
         encoder = CommutativeEncoder(embed_dim, K_max).to(config.device)
-        # For commutative baseline, we use a simpler training approach
-        # But we can still use the same train function with a wrapper
     else:
         encoder = ArgumentEncoder(
             embed_dim=embed_dim,
@@ -180,7 +181,7 @@ def train_and_evaluate_variant(
             strength_init=variant.strength_init,
         ).to(config.device)
 
-    # Create datasets - when using separate train/val files, use val_ratio=1.0 for val to get all questions
+    # Create datasets - when using separate train/val files, use val_ratio=0.0 for train, 1.0 for val
     train_dataset = BeliefDataset(
         str(train_path), encoder, K_max=K_max, split="train",
         val_ratio=0.0, seed=seed, device=config.device,
@@ -192,7 +193,7 @@ def train_and_evaluate_variant(
         init_coherence=variant.init_coherence, pair_mode=True
     )
 
-    # Also need single-sequence datasets for evaluation
+    # Single-sequence datasets for evaluation (needed for evaluate())
     train_dataset_seq = BeliefDataset(
         str(train_path), encoder, K_max=K_max, split="train",
         val_ratio=0.0, seed=seed, device=config.device,
@@ -221,7 +222,7 @@ def train_and_evaluate_variant(
         train_pair_loader = None
         val_pair_loader = None
 
-    # Train config
+    # Train config - NO early stopping (patience=0), report FINAL epoch only
     train_config = TrainConfig(
         epochs=config.epochs,
         batch_size=config.batch_size,
@@ -231,7 +232,7 @@ def train_and_evaluate_variant(
         checkpoint_dir=str(tmp_dir / "checkpoints" / variant.name),
         wandb=False,
         run_baseline=False,
-        patience=config.patience,
+        patience=config.patience,  # 0 = off
         pair_every_n_steps=1 if has_pairs else 5,
         strength_cap=config.strength_cap,
         log_every=config.log_every,
@@ -247,101 +248,42 @@ def train_and_evaluate_variant(
         born_floor=0.05,
     )
 
-    if variant.is_baseline:
-        # Train commutative baseline using simplified approach
-        return train_and_evaluate_commutative_baseline(
-            train_loader, val_loader, val_pair_loader, train_config, embed_dim, K_max, seed
-        )
-
-    # Train quantum model
+    # Train ALL variants through the SAME train() path
     results = train(
         encoder, train_loader, val_loader, train_config,
         val_pair_loader=val_pair_loader,
         train_pair_loader=train_pair_loader,
     )
 
-    # Evaluate on held-out questions (already done in train, but let's be explicit)
-    encoder.eval()
-    metrics = evaluate(encoder, val_loader, train_config, val_pair_loader)
+    # Get FINAL epoch metrics from history (not best model)
+    # history contains epoch logs with val_* metrics for each epoch
+    history = results["history"]
+    if history:
+        final_epoch = history[-1]
+        val_metrics = {k.replace("val_", ""): v for k, v in final_epoch.items() if k.startswith("val_")}
+        # Also need to evaluate on train set at final epoch
+        # We'll run a quick eval on train set (this is the model at final epoch since train() doesn't reload best)
+        encoder.eval()
+        train_metrics = evaluate(encoder, train_loader, train_config, train_pair_loader if has_pairs else None)
+    else:
+        # Fallback
+        encoder.eval()
+        val_metrics = evaluate(encoder, val_loader, train_config, val_pair_loader)
+        train_metrics = evaluate(encoder, train_loader, train_config, train_pair_loader if has_pairs else None)
 
     return {
-        "val_final_kl": metrics["val_final_kl"],
-        "val_argmax_acc": metrics["val_argmax_acc"],
-        "val_order_gap": metrics.get("val_order_gap", 0.0),
-        "val_order_leak": metrics.get("val_order_leak", 0.0),
-    }
-
-
-def train_and_evaluate_commutative_baseline(
-    train_loader: DataLoader,
-    val_loader: DataLoader,
-    val_pair_loader: DataLoader | None,
-    config: TrainConfig,
-    embed_dim: int,
-    K_max: int,
-    seed: int,
-) -> dict[str, float]:
-    """Train and evaluate the commutative baseline."""
-    torch.manual_seed(seed)
-    np.random.seed(seed)
-
-    baseline_encoder = CommutativeEncoder(embed_dim, K_max).to(config.device)
-    optimizer = torch.optim.AdamW(
-        baseline_encoder.parameters(),
-        lr=config.lr,
-        weight_decay=config.weight_decay,
-    )
-
-    best_val = float("inf")
-    best_metrics = None
-
-    for epoch in range(config.epochs):
-        baseline_encoder.train()
-        for batch in train_loader:
-            for key, val in batch.items():
-                if isinstance(val, torch.Tensor):
-                    batch[key] = val.to(config.device)
-
-            optimizer.zero_grad()
-
-            B = batch["arg_embs"].shape[0]
-            rho = batch["rho_0"].to(config.device)
-
-            for t in range(batch["arg_embs"].shape[1]):
-                active = t < batch["seq_lens"]
-                if not active.any():
-                    break
-                arg_emb_t = batch["arg_embs"][active, t]
-                stance_embs_active = batch["stance_embs"][active]
-                stance_mask_active = batch["stance_mask"][active]
-
-                M, _ = baseline_encoder(arg_emb_t, stance_embs_active, stance_mask_active)
-                rho_active = rho[active]
-                rho_new, _ = apply_measurement(rho_active, M)
-                rho[active] = rho_new
-
-            final_probs = stance_probs(rho)
-            loss = _masked_kl_div(batch["final_targets"], final_probs, batch["stance_mask"], eps=0.02).mean()
-
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(baseline_encoder.parameters(), config.grad_clip)
-            optimizer.step()
-
-        # Validate
-        baseline_encoder.eval()
-        with torch.no_grad():
-            val_metrics = evaluate(baseline_encoder, val_loader, config, val_pair_loader)
-
-        val_loss = val_metrics["val_final_kl"]
-        if val_loss < best_val:
-            best_val = val_loss
-            best_metrics = val_metrics
-
-    return {
-        "val_final_kl": best_metrics["val_final_kl"] if best_metrics else float("inf"),
-        "val_argmax_acc": best_metrics["val_argmax_acc"] if best_metrics else 0.0,
-        "val_order_gap": best_metrics.get("val_order_gap", 0.0) if best_metrics else 0.0,
-        "val_order_leak": best_metrics.get("val_order_leak", 0.0) if best_metrics else 0.0,
+        "train": {
+            "final_kl": train_metrics["val_final_kl"],
+            "argmax_acc": train_metrics["val_argmax_acc"],
+            "order_gap": train_metrics.get("val_order_gap", 0.0),
+            "order_leak": train_metrics.get("val_order_leak", 0.0),
+        },
+        "val": {
+            "final_kl": val_metrics.get("final_kl", val_metrics.get("val_final_kl", 0.0)),
+            "argmax_acc": val_metrics.get("argmax_acc", val_metrics.get("val_argmax_acc", 0.0)),
+            "order_gap": val_metrics.get("order_gap", val_metrics.get("val_order_gap", 0.0)),
+            "order_leak": val_metrics.get("order_leak", val_metrics.get("val_order_leak", 0.0)),
+        }
     }
 
 
@@ -409,7 +351,7 @@ def run_experiment(config: ExperimentConfig) -> dict[str, Any]:
         print(f"Using split cross-validation: {len(folds)} seeds")
 
     # Run experiment for each fold/seed and variant
-    all_results = defaultdict(lambda: defaultdict(list))
+    all_results = defaultdict(lambda: defaultdict(lambda: {"train": [], "val": []}))
 
     for fold_idx, (train_qs, val_qs) in enumerate(folds):
         print(f"\n{'='*60}")
@@ -427,88 +369,140 @@ def run_experiment(config: ExperimentConfig) -> dict[str, Any]:
                 try:
                     metrics = train_and_evaluate_variant(
                         train_qs, val_qs, variant, config, tmp_path,
-                        seed=config.seeds * fold_idx  # Different seed per fold
+                        seed=config.seeds * fold_idx + hash(variant.name) % 1000
                     )
-                    for metric_name, value in metrics.items():
-                        all_results[variant.name][metric_name].append(value)
-                    print(f"  val_final_kl: {metrics['val_final_kl']:.4f}")
-                    print(f"  val_argmax_acc: {metrics['val_argmax_acc']:.4f}")
-                    print(f"  val_order_gap: {metrics['val_order_gap']:.4f}")
-                    print(f"  val_order_leak: {metrics['val_order_leak']:.4f}")
+                    for split in ["train", "val"]:
+                        for metric_name, value in metrics[split].items():
+                            all_results[variant.name][metric_name][split].append(value)
+                    print(f"  train_final_kl: {metrics['train']['final_kl']:.4f}")
+                    print(f"  train_argmax_acc: {metrics['train']['argmax_acc']:.4f}")
+                    print(f"  train_order_gap: {metrics['train']['order_gap']:.4f}")
+                    print(f"  train_order_leak: {metrics['train']['order_leak']:.4f}")
+                    print(f"  val_final_kl: {metrics['val']['final_kl']:.4f}")
+                    print(f"  val_argmax_acc: {metrics['val']['argmax_acc']:.4f}")
+                    print(f"  val_order_gap: {metrics['val']['order_gap']:.4f}")
+                    print(f"  val_order_leak: {metrics['val']['order_leak']:.4f}")
                 except Exception as e:
                     print(f"  ERROR: {e}")
-                    for metric_name in ["val_final_kl", "val_argmax_acc", "val_order_gap", "val_order_leak"]:
-                        all_results[variant.name][metric_name].append(float("nan"))
+                    import traceback
+                    traceback.print_exc()
+                    for split in ["train", "val"]:
+                        for metric_name in ["final_kl", "argmax_acc", "order_gap", "order_leak"]:
+                            all_results[variant.name][metric_name][split].append(float("nan"))
 
     # Compute summary statistics
     summary = {}
     for variant_name in all_results:
         summary[variant_name] = {}
-        for metric_name in ["val_final_kl", "val_argmax_acc", "val_order_gap", "val_order_leak"]:
-            values = all_results[variant_name][metric_name]
-            summary[variant_name][metric_name] = mean_std_ci(values)
+        for metric_name in ["final_kl", "argmax_acc", "order_gap", "order_leak"]:
+            summary[variant_name][metric_name] = {
+                "train": mean_std_ci(all_results[variant_name][metric_name]["train"]),
+                "val": mean_std_ci(all_results[variant_name][metric_name]["val"]),
+            }
 
     # Compute do-nothing baseline (predict prior)
     print("\n--- Computing do-nothing baseline ---")
     do_nothing_kls = []
     for fold_idx, (train_qs, val_qs) in enumerate(folds):
         for val_q in val_qs:
-            # Predict prior for each sequence
             for seq in val_q.get("sequences", []):
                 prior = np.array(val_q["prior"])
                 final_target = np.array(seq["final_target"])
                 kl = np.sum(final_target * np.log((final_target + 1e-8) / (prior + 1e-8)))
                 do_nothing_kls.append(kl)
 
+    do_nothing_summary = mean_std_ci(do_nothing_kls)
     summary["do_nothing"] = {
-        "val_final_kl": mean_std_ci(do_nothing_kls),
-        "val_argmax_acc": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")},
-        "val_order_gap": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")},
-        "val_order_leak": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")},
+        "final_kl": {"train": do_nothing_summary, "val": do_nothing_summary},
+        "argmax_acc": {"train": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")},
+                       "val": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")}},
+        "order_gap": {"train": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")},
+                      "val": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")}},
+        "order_leak": {"train": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")},
+                       "val": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")}},
     }
 
-    print(f"Do-nothing KL: {summary['do_nothing']['val_final_kl']['mean']:.4f} ± {summary['do_nothing']['val_final_kl']['std']:.4f}")
+    print(f"Do-nothing KL: {do_nothing_summary['mean']:.4f} ± {do_nothing_summary['std']:.4f}")
+
+    # Paired comparison: quantum - commutative per fold on val
+    print("\n--- Paired comparison (quantum - commutative) ---")
+    paired = {}
+    for metric in ["final_kl", "argmax_acc", "order_gap"]:
+        quantum_vals = all_results["quantum"][metric]["val"]
+        commutative_vals = all_results["commutative"][metric]["val"]
+        if len(quantum_vals) == len(commutative_vals) and len(quantum_vals) > 0:
+            diffs = [q - c for q, c in zip(quantum_vals, commutative_vals)]
+            paired[metric] = {
+                "per_fold_diff": diffs,
+                "mean_diff": float(np.mean(diffs)),
+                "std_diff": float(np.std(diffs, ddof=1)) if len(diffs) > 1 else 0.0,
+                **mean_std_ci(diffs),
+            }
+            print(f"  {metric}: mean diff = {paired[metric]['mean_diff']:.4f} ± {paired[metric]['std_diff']:.4f} [{paired[metric]['ci_lower']:.4f}, {paired[metric]['ci_upper']:.4f}]")
+
+    # Count held-out order pairs per fold
+    n_heldout_pairs_per_fold = []
+    for fold_idx, (train_qs, val_qs) in enumerate(folds):
+        n_pairs = 0
+        for val_q in val_qs:
+            seqs = val_q.get("sequences", [])
+            # Count order pairs (sequences with same qid but different order)
+            # For synthetic data, each question has pairs of (A then B) vs (B then A)
+            # We count unique order pairs
+            qid_groups = defaultdict(list)
+            for seq in seqs:
+                qid_groups[seq.get("pair_id", "none")].append(seq)
+            for pair_id, pair_seqs in qid_groups.items():
+                if len(pair_seqs) == 2:
+                    n_pairs += 1
+        n_heldout_pairs_per_fold.append(n_pairs)
+    total_heldout_pairs = sum(n_heldout_pairs_per_fold)
+    print(f"Held-out order pairs per fold: {n_heldout_pairs_per_fold}")
+    print(f"Total held-out order pairs: {total_heldout_pairs}")
 
     return {
         "config": asdict(config),
-        "raw_results": {k: dict(v) for k, v in all_results.items()},
+        "raw_results": {k: {mk: dict(mv) for mk, mv in v.items()} for k, v in all_results.items()},
         "summary": summary,
+        "paired_comparison": paired,
+        "n_heldout_pairs_per_fold": n_heldout_pairs_per_fold,
+        "total_heldout_pairs": total_heldout_pairs,
     }
 
 
 # -----------------------------------------------------------------------------
-# Output formatting
+# Output formatting - auto-generated from JSON
 # -----------------------------------------------------------------------------
 
 def print_results_table(summary: dict[str, Any]):
     """Print a formatted results table to console."""
-    print("\n" + "=" * 100)
+    print("\n" + "=" * 120)
     print("EXPERIMENT RESULTS (mean +/- std, 95% bootstrap CI)")
-    print("=" * 100)
+    print("=" * 120)
 
-    metrics_order = ["val_final_kl", "val_argmax_acc", "val_order_gap", "val_order_leak"]
+    metrics_order = ["final_kl", "argmax_acc", "order_gap", "order_leak"]
     metric_names = ["Final KL (lower better)", "Argmax Acc (higher better)", "Order Gap (higher better)", "Order Leak (lower better)"]
 
     # Header
     header = f"{'Variant':<25}"
     for mn in metric_names:
-        header += f"  {mn:>28}"
+        header += f"  {mn:>32}"
     print(header)
-    print("-" * 100)
+    print("-" * 120)
 
     for variant_name in ["quantum", "commutative", "ablation_low_strength", "ablation_no_coherence", "do_nothing"]:
         if variant_name not in summary:
             continue
         row = f"{variant_name:<25}"
         for metric_name in metrics_order:
-            m = summary[variant_name][metric_name]
+            m = summary[variant_name][metric_name]["val"]
             if np.isnan(m["mean"]):
-                row += f"  {'N/A':>28}"
+                row += f"  {'N/A':>32}"
             else:
                 row += f"  {m['mean']:.4f} +/- {m['std']:.4f} [{m['ci_lower']:.4f}, {m['ci_upper']:.4f}]"
         print(row)
 
-    print("=" * 100)
+    print("=" * 120)
 
 
 def save_json_results(results: dict[str, Any], out_dir: Path):
@@ -521,28 +515,40 @@ def save_json_results(results: dict[str, Any], out_dir: Path):
 
 
 def save_markdown_results(results: dict[str, Any], out_dir: Path):
-    """Save results to Markdown file."""
+    """Save results to Markdown file - AUTO-GENERATED from JSON."""
     out_dir.mkdir(parents=True, exist_ok=True)
     md_path = out_dir / "experiment.md"
 
     with open(md_path, "w", encoding="utf-8") as f:
+        # Header with config
         f.write("# Reflective Reasoner - Generalization Experiment Results\n\n")
-        f.write(f"**Data:** {results['config']['data_path']}  \n")
-        f.write(f"**CV Method:** {results['config']['cv']}  \n")
-        f.write(f"**Epochs:** {results['config']['epochs']}  \n")
-        f.write(f"**Seeds/Folds:** {results['config']['seeds'] if results['config']['cv'] == 'split' else 'LOO'}  \n\n")
+        cfg = results["config"]
+        f.write(f"**Data:** {cfg['data_path']}  \n")
+        f.write(f"**CV Method:** {cfg['cv']}  \n")
+        f.write(f"**Epochs:** {cfg['epochs']}  \n")
+        f.write(f"**Learning Rate:** {cfg['lr']}  \n")
+        f.write(f"**Seeds/Folds:** {cfg['seeds'] if cfg['cv'] == 'split' else 'LOO'}  \n")
+        early_stop_status = "OFF" if cfg.get('no_early_stop', True) or cfg['patience'] == 0 else f"ON (patience={cfg['patience']})"
+        f.write(f"**Early Stopping:** {early_stop_status}  \n")
+        f.write(f"**Batch Size:** {cfg['batch_size']}  \n")
+        f.write(f"**Strength Cap:** {cfg['strength_cap']}  \n\n")
 
-        f.write("## Summary Table\n\n")
+        # Held-out pairs info
+        f.write(f"**Held-out order pairs (total):** {results['total_heldout_pairs']}  \n")
+        f.write(f"**Held-out order pairs per fold:** {results['n_heldout_pairs_per_fold']}  \n\n")
+
+        # Summary table - VAL (held-out)
+        f.write("## Summary: Held-Out (Validation) Metrics\n\n")
         f.write("| Variant | Final KL (lower better) | Argmax Acc (higher better) | Order Gap (higher better) | Order Leak (lower better) |\n")
         f.write("|---------|--------------------------|----------------------------|---------------------------|---------------------------|\n")
 
-        metrics_order = ["val_final_kl", "val_argmax_acc", "val_order_gap", "val_order_leak"]
+        metrics_order = ["final_kl", "argmax_acc", "order_gap", "order_leak"]
         for variant_name in ["quantum", "commutative", "ablation_low_strength", "ablation_no_coherence", "do_nothing"]:
             if variant_name not in results["summary"]:
                 continue
             row = f"| {variant_name} "
             for metric_name in metrics_order:
-                m = results["summary"][variant_name][metric_name]
+                m = results["summary"][variant_name][metric_name]["val"]
                 if np.isnan(m["mean"]):
                     row += "| N/A "
                 else:
@@ -550,11 +556,49 @@ def save_markdown_results(results: dict[str, Any], out_dir: Path):
             row += "|\n"
             f.write(row)
 
-        f.write("\n## Raw Data\n\n")
+        f.write("\n")
+
+        # Summary table - TRAIN
+        f.write("## Summary: Training Metrics (for overfitting check)\n\n")
+        f.write("| Variant | Final KL (lower better) | Argmax Acc (higher better) | Order Gap (higher better) | Order Leak (lower better) |\n")
+        f.write("|---------|--------------------------|----------------------------|---------------------------|---------------------------|\n")
+
+        for variant_name in ["quantum", "commutative", "ablation_low_strength", "ablation_no_coherence", "do_nothing"]:
+            if variant_name not in results["summary"]:
+                continue
+            row = f"| {variant_name} "
+            for metric_name in metrics_order:
+                m = results["summary"][variant_name][metric_name]["train"]
+                if np.isnan(m["mean"]):
+                    row += "| N/A "
+                else:
+                    row += f"| {m['mean']:.4f} +/- {m['std']:.4f} [{m['ci_lower']:.4f}, {m['ci_upper']:.4f}] "
+            row += "|\n"
+            f.write(row)
+
+        f.write("\n")
+
+        # Paired comparison
+        f.write("## Paired Comparison: Quantum - Commutative (per fold, held-out)\n\n")
+        f.write("| Metric | Mean Diff | Std Diff | 95% CI Lower | 95% CI Upper | Per-Fold Diffs |\n")
+        f.write("|--------|-----------|----------|--------------|--------------|----------------|\n")
+
+        for metric in ["final_kl", "argmax_acc", "order_gap"]:
+            if metric in results.get("paired_comparison", {}):
+                pc = results["paired_comparison"][metric]
+                diffs_str = ", ".join(f"{d:.4f}" for d in pc["per_fold_diff"])
+                f.write(f"| {metric} | {pc['mean_diff']:.4f} | {pc['std_diff']:.4f} | {pc['ci_lower']:.4f} | {pc['ci_upper']:.4f} | [{diffs_str}] |\n")
+
+        f.write("\n")
+
+        # Raw data
+        f.write("## Raw Data (per fold)\n\n")
         for variant_name, metrics in results["raw_results"].items():
             f.write(f"### {variant_name}\n\n")
-            for metric_name, values in metrics.items():
-                f.write(f"- **{metric_name}**: {values}\n")
+            for metric_name, splits in metrics.items():
+                f.write(f"- **{metric_name}**:\n")
+                f.write(f"  - train: {splits['train']}\n")
+                f.write(f"  - val: {splits['val']}\n")
             f.write("\n")
 
     print(f"Saved Markdown results to {md_path}")
@@ -575,17 +619,16 @@ def save_plots(results: dict[str, Any], out_dir: Path):
     variants = ["quantum", "commutative", "ablation_low_strength", "ablation_no_coherence"]
     colors = ["#2E86AB", "#A23B72", "#F18F01", "#C73E1D"]
 
-    # Plot 1: Final KL
+    # Plot 1: Final KL (val)
     fig, ax = plt.subplots(figsize=(8, 5))
     x = np.arange(len(variants))
-    means = [results["summary"][v]["val_final_kl"]["mean"] for v in variants]
-    stds = [results["summary"][v]["val_final_kl"]["std"] for v in variants]
-    cis_lower = [results["summary"][v]["val_final_kl"]["ci_lower"] for v in variants]
-    cis_upper = [results["summary"][v]["val_final_kl"]["ci_upper"] for v in variants]
+    means = [results["summary"][v]["final_kl"]["val"]["mean"] for v in variants]
+    stds = [results["summary"][v]["final_kl"]["val"]["std"] for v in variants]
+    cis_lower = [results["summary"][v]["final_kl"]["val"]["ci_lower"] for v in variants]
+    cis_upper = [results["summary"][v]["final_kl"]["val"]["ci_upper"] for v in variants]
 
     bars = ax.bar(x, means, yerr=stds, capsize=5, color=colors, edgecolor="black", linewidth=0.5,
                   label="Mean ± Std")
-    # Add CI as error bars
     ax.errorbar(x, means, yerr=[np.array(means) - np.array(cis_lower), np.array(cis_upper) - np.array(means)],
                 fmt="none", color="black", capsize=3, linewidth=1, label="95% CI")
 
@@ -599,12 +642,12 @@ def save_plots(results: dict[str, Any], out_dir: Path):
     plt.savefig(out_dir / "experiment_kl.png", dpi=150)
     plt.close()
 
-    # Plot 2: Order Gap
+    # Plot 2: Order Gap (val)
     fig, ax = plt.subplots(figsize=(8, 5))
-    means = [results["summary"][v]["val_order_gap"]["mean"] for v in variants]
-    stds = [results["summary"][v]["val_order_gap"]["std"] for v in variants]
-    cis_lower = [results["summary"][v]["val_order_gap"]["ci_lower"] for v in variants]
-    cis_upper = [results["summary"][v]["val_order_gap"]["ci_upper"] for v in variants]
+    means = [results["summary"][v]["order_gap"]["val"]["mean"] for v in variants]
+    stds = [results["summary"][v]["order_gap"]["val"]["std"] for v in variants]
+    cis_lower = [results["summary"][v]["order_gap"]["val"]["ci_lower"] for v in variants]
+    cis_upper = [results["summary"][v]["order_gap"]["val"]["ci_upper"] for v in variants]
 
     bars = ax.bar(x, means, yerr=stds, capsize=5, color=colors, edgecolor="black", linewidth=0.5)
     ax.errorbar(x, means, yerr=[np.array(means) - np.array(cis_lower), np.array(cis_upper) - np.array(means)],
@@ -623,10 +666,10 @@ def save_plots(results: dict[str, Any], out_dir: Path):
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
 
     # KL
-    means_kl = [results["summary"][v]["val_final_kl"]["mean"] for v in variants]
-    stds_kl = [results["summary"][v]["val_final_kl"]["std"] for v in variants]
-    cis_lower_kl = [results["summary"][v]["val_final_kl"]["ci_lower"] for v in variants]
-    cis_upper_kl = [results["summary"][v]["val_final_kl"]["ci_upper"] for v in variants]
+    means_kl = [results["summary"][v]["final_kl"]["val"]["mean"] for v in variants]
+    stds_kl = [results["summary"][v]["final_kl"]["val"]["std"] for v in variants]
+    cis_lower_kl = [results["summary"][v]["final_kl"]["val"]["ci_lower"] for v in variants]
+    cis_upper_kl = [results["summary"][v]["final_kl"]["val"]["ci_upper"] for v in variants]
 
     ax1.bar(x, means_kl, yerr=stds_kl, capsize=5, color=colors, edgecolor="black", linewidth=0.5)
     ax1.errorbar(x, means_kl, yerr=[np.array(means_kl) - np.array(cis_lower_kl), np.array(cis_upper_kl) - np.array(means_kl)],
@@ -638,10 +681,10 @@ def save_plots(results: dict[str, Any], out_dir: Path):
     ax1.grid(axis="y", alpha=0.3)
 
     # Order Gap
-    means_og = [results["summary"][v]["val_order_gap"]["mean"] for v in variants]
-    stds_og = [results["summary"][v]["val_order_gap"]["std"] for v in variants]
-    cis_lower_og = [results["summary"][v]["val_order_gap"]["ci_lower"] for v in variants]
-    cis_upper_og = [results["summary"][v]["val_order_gap"]["ci_upper"] for v in variants]
+    means_og = [results["summary"][v]["order_gap"]["val"]["mean"] for v in variants]
+    stds_og = [results["summary"][v]["order_gap"]["val"]["std"] for v in variants]
+    cis_lower_og = [results["summary"][v]["order_gap"]["val"]["ci_lower"] for v in variants]
+    cis_upper_og = [results["summary"][v]["order_gap"]["val"]["ci_upper"] for v in variants]
 
     ax2.bar(x, means_og, yerr=stds_og, capsize=5, color=colors, edgecolor="black", linewidth=0.5)
     ax2.errorbar(x, means_og, yerr=[np.array(means_og) - np.array(cis_lower_og), np.array(cis_upper_og) - np.array(means_og)],
@@ -666,18 +709,19 @@ def save_plots(results: dict[str, Any], out_dir: Path):
 def main():
     parser = argparse.ArgumentParser(description="Run generalization experiment")
     parser.add_argument("--data", type=str, required=True, help="Path to JSONL data file")
-    parser.add_argument("--seeds", type=int, default=5, help="Number of seeds for split CV (default 5)")
-    parser.add_argument("--epochs", type=int, default=80, help="Training epochs (default 80)")
+    parser.add_argument("--seeds", type=int, default=3, help="Number of seeds for split CV (default 3)")
+    parser.add_argument("--epochs", type=int, default=150, help="Training epochs (default 150)")
     parser.add_argument("--cv", type=str, default="loo", choices=["split", "loo"],
                         help="Cross-validation method: split or loo (default loo)")
     parser.add_argument("--val-ratio", type=float, default=0.2, help="Validation ratio for split CV (default 0.2)")
     parser.add_argument("--batch-size", type=int, default=16, help="Batch size (default 16)")
-    parser.add_argument("--lr", type=float, default=3e-4, help="Learning rate (default 3e-4)")
+    parser.add_argument("--lr", type=float, default=3e-3, help="Learning rate (default 3e-3)")
     parser.add_argument("--device", type=str, default="cpu", help="Device (default cpu)")
-    parser.add_argument("--patience", type=int, default=15, help="Early stopping patience (default 15)")
+    parser.add_argument("--patience", type=int, default=0, help="Early stopping patience, 0=off (default 0)")
     parser.add_argument("--log-every", type=int, default=10, help="Print epoch summary every N epochs (default 10)")
     parser.add_argument("--verbose", action="store_true", help="Print per-step logs")
     parser.add_argument("--out", type=str, default="results", help="Output directory (default results)")
+    parser.add_argument("--no-early-stop", action="store_true", default=True, help="Disable early stopping (default ON)")
 
     args = parser.parse_args()
 
@@ -699,6 +743,7 @@ def main():
         log_every=args.log_every,
         verbose=args.verbose,
         out_dir=args.out,
+        no_early_stop=args.no_early_stop,
     )
 
     # Run experiment

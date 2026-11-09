@@ -1441,7 +1441,8 @@ def train(
             print(f"  -> Saved best model (composite_loss={composite_loss:.4f}, val_final_kl={val_loss:.4f}, order_gap={order_gap:.4f}, order_leak={order_leak:.4f})")
         else:
             patience_counter += 1
-            if patience_counter >= config.patience:
+            # Only early stop if patience > 0
+            if config.patience > 0 and patience_counter >= config.patience:
                 print(f"Early stopping at epoch {epoch+1}")
                 break
 
