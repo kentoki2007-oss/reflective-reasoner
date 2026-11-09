@@ -8,6 +8,8 @@ sentence-transformers model are fast once the model is cached).
 
 import hashlib
 import json
+import tempfile
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -16,6 +18,17 @@ from torch import Tensor
 
 from belief.encoder import ArgumentEncoder, embed_texts
 from belief.state import apply_measurement, init_state, stance_probs
+
+
+# -----------------------------------------------------------------------------
+# Helper functions for synthetic data
+# -----------------------------------------------------------------------------
+
+def write_jsonl(data: list[dict], path: Path):
+    """Write data to JSONL file."""
+    with open(path, "w") as f:
+        for item in data:
+            f.write(json.dumps(item) + "\n")
 
 
 # ---------------------------------------------------------------------------
@@ -603,6 +616,177 @@ def test_embed_texts_cache_key_collision(tmp_path):
         emb1_again = embed_texts(["ab", "c"], cache_dir=tmp_path)
         assert torch.allclose(emb1, emb1_again)
         assert mock_model.encode.call_count == 2
+
+
+# ---------------------------------------------------------------------------
+# Tests for new features (TASK 2)
+# ---------------------------------------------------------------------------
+
+def test_strength_init_parameter():
+    """Test ArgumentEncoder(strength_init=p): initial mean strength is within 0.02 of p."""
+    # Test default (0.05)
+    encoder_default = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+    encoder_default.eval()
+
+    # Test multiple random inputs to get mean strength
+    strengths = []
+    for _ in range(100):
+        arg_emb = torch.randn(1, 384)
+        stance_embs = torch.randn(1, 5, 384)
+        stance_mask = torch.ones(1, 5, dtype=torch.bool)
+        with torch.no_grad():
+            M, diag = encoder_default(arg_emb, stance_embs, stance_mask)
+        strengths.append(diag["strength"].item())
+
+    mean_strength = sum(strengths) / len(strengths)
+    assert abs(mean_strength - 0.05) < 0.02, f"Default strength_init: mean={mean_strength:.4f}, expected ~0.05"
+
+    # Test strength_init=0.5
+    encoder_high = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector", strength_init=0.5)
+    encoder_high.eval()
+
+    strengths = []
+    for _ in range(100):
+        arg_emb = torch.randn(1, 384)
+        stance_embs = torch.randn(1, 5, 384)
+        stance_mask = torch.ones(1, 5, dtype=torch.bool)
+        with torch.no_grad():
+            M, diag = encoder_high(arg_emb, stance_embs, stance_mask)
+        strengths.append(diag["strength"].item())
+
+    mean_strength = sum(strengths) / len(strengths)
+    assert abs(mean_strength - 0.5) < 0.02, f"strength_init=0.5: mean={mean_strength:.4f}, expected ~0.5"
+
+    # Test strength_init=0.1
+    encoder_low = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector", strength_init=0.1)
+    encoder_low.eval()
+
+    strengths = []
+    for _ in range(100):
+        arg_emb = torch.randn(1, 384)
+        stance_embs = torch.randn(1, 5, 384)
+        stance_mask = torch.ones(1, 5, dtype=torch.bool)
+        with torch.no_grad():
+            M, diag = encoder_low(arg_emb, stance_embs, stance_mask)
+        strengths.append(diag["strength"].item())
+
+    mean_strength = sum(strengths) / len(strengths)
+    assert abs(mean_strength - 0.1) < 0.02, f"strength_init=0.1: mean={mean_strength:.4f}, expected ~0.1"
+
+
+def test_strength_init_full_psd_mode():
+    """Test strength_init works in full_psd mode too."""
+    encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="full_psd", strength_init=0.3)
+    encoder.eval()
+
+    strengths = []
+    for _ in range(50):
+        arg_emb = torch.randn(1, 384)
+        stance_embs = torch.randn(1, 5, 384)
+        stance_mask = torch.ones(1, 5, dtype=torch.bool)
+        with torch.no_grad():
+            M, diag = encoder(arg_emb, stance_embs, stance_mask)
+        strengths.append(diag["strength"].item())
+
+    mean_strength = sum(strengths) / len(strengths)
+    assert abs(mean_strength - 0.3) < 0.02, f"full_psd strength_init=0.3: mean={mean_strength:.4f}, expected ~0.3"
+
+
+def test_init_coherence_diagonal():
+    """Test BeliefDataset(init_coherence=0.0) gives a diagonal rho_0."""
+    from belief.train import BeliefDataset
+    from belief.state import init_state
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        data_path = Path(tmpdir) / "test_data.jsonl"
+        # Create simple test data
+        synthetic = [{
+            "qid": "q0",
+            "question": "Test question",
+            "stances": ["A", "B", "C", "D", "E"],
+            "prior": [0.2, 0.2, 0.2, 0.2, 0.2],
+            "arguments": [
+                {"id": "a0", "text": "Arg 0", "kind": "support", "target_stance": 0, "strength": 0.3},
+                {"id": "a1", "text": "Arg 1", "kind": "support", "target_stance": 1, "strength": 0.3},
+                {"id": "n0", "text": "Neutral", "kind": "neutral", "target_stance": None, "strength": 0.1},
+            ],
+            "sequences": [
+                {"order": ["a0", "a1", "n0"], "target_probs": [[0.4,0.3,0.1,0.1,0.1], [0.5,0.3,0.1,0.05,0.05], [0.5,0.3,0.1,0.05,0.05]], "final_target": [0.5,0.3,0.1,0.05,0.05], "seq_idx": 0},
+            ],
+            "order_pairs": [],
+        }]
+        write_jsonl(synthetic, data_path)
+
+        encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+        ds = BeliefDataset(str(data_path), encoder, K_max=5, split="train", val_ratio=0.0, seed=42, device="cpu", init_coherence=0.0)
+
+        item = ds[0]
+        rho_0 = item["rho_0"]  # (5, 5) complex
+
+        # Check diagonal
+        diag_vals = torch.diagonal(rho_0).real
+        assert torch.allclose(diag_vals, torch.tensor([0.2, 0.2, 0.2, 0.2, 0.2]), atol=1e-4)
+
+        # Check off-diagonals are zero (or very small due to padding eps)
+        off_diag = rho_0 - torch.diag(torch.diag(rho_0))
+        # Active stances (0-4) should have zero off-diagonals
+        assert off_diag[:5, :5].abs().max() < 1e-5, f"init_coherence=0.0 should give diagonal rho_0, got max off-diag {off_diag[:5, :5].abs().max()}"
+
+
+def test_init_coherence_pure():
+    """Test BeliefDataset(init_coherence=1.0) gives rho_0 with nonzero off-diagonals on active stances and zeros on padded stances."""
+    from belief.train import BeliefDataset
+    from belief.state import init_state
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        data_path = Path(tmpdir) / "test_data.jsonl"
+        # K=3 question padded to K_max=5
+        synthetic = [{
+            "qid": "q0",
+            "question": "Test question",
+            "stances": ["A", "B", "C"],
+            "prior": [0.3, 0.4, 0.3],
+            "arguments": [
+                {"id": "a0", "text": "Arg 0", "kind": "support", "target_stance": 0, "strength": 0.3},
+                {"id": "a1", "text": "Arg 1", "kind": "support", "target_stance": 1, "strength": 0.3},
+                {"id": "n0", "text": "Neutral", "kind": "neutral", "target_stance": None, "strength": 0.1},
+            ],
+            "sequences": [
+                {"order": ["a0", "a1", "n0"], "target_probs": [[0.5,0.3,0.2], [0.6,0.3,0.1], [0.6,0.3,0.1]], "final_target": [0.6,0.3,0.1], "seq_idx": 0},
+            ],
+            "order_pairs": [],
+        }]
+        write_jsonl(synthetic, data_path)
+
+        encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+        ds = BeliefDataset(str(data_path), encoder, K_max=5, split="train", val_ratio=0.0, seed=42, device="cpu", init_coherence=1.0)
+
+        item = ds[0]
+        rho_0 = item["rho_0"]  # (5, 5) complex
+
+        # Check active stances (0,1,2) have nonzero off-diagonals
+        off_diag_active = rho_0[:3, :3] - torch.diag(torch.diag(rho_0[:3, :3]))
+        max_off_diag = off_diag_active.abs().max().item()
+        assert max_off_diag > 1e-3, f"init_coherence=1.0 should give nonzero off-diagonals, got max {max_off_diag}"
+
+        # Check diagonal matches prior on active stances
+        diag_vals = torch.diagonal(rho_0[:3, :3]).real
+        assert torch.allclose(diag_vals, torch.tensor([0.3, 0.4, 0.3]), atol=1e-4)
+
+        # Check padded stances (3,4) have zeros everywhere (including diagonal=0, off-diagonal=0)
+        # Actually diagonal should be 0 for padded stances since prior is padded with 0
+        padded_diag = torch.diagonal(rho_0[3:5, 3:5]).real
+        assert torch.allclose(padded_diag, torch.tensor([0.0, 0.0]), atol=1e-4)
+
+        # Padded stances should have zero off-diagonals
+        padded_off_diag = rho_0[3:5, 3:5] - torch.diag(torch.diag(rho_0[3:5, 3:5]))
+        assert padded_off_diag.abs().max() < 1e-5
+
+        # Cross terms (active x padded) should be zero
+        cross = rho_0[:3, 3:5]
+        assert cross.abs().max() < 1e-5
+        cross2 = rho_0[3:5, :3]
+        assert cross2.abs().max() < 1e-5
 
 
 if __name__ == "__main__":

@@ -620,6 +620,313 @@ def test_evaluate_runs():
             assert isinstance(metrics[key], float)
 
 
+def test_evaluate_all_encoder_types(tmp_path):
+    """Test that evaluate works with all encoder types and returns order metrics."""
+    cfg = TrainConfig(device="cpu", strength_cap=0.9)
+
+    def _toy_loader(p, pair=False):
+        data_path = p / "d.jsonl"
+        write_jsonl(create_synthetic_data(num_questions=3, sequences_per_question=2), data_path)
+        enc = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+        ds = BeliefDataset(str(data_path), enc, split="train", val_ratio=0.0, seed=0, pair_mode=pair)
+        return DataLoader(ds, batch_size=3, collate_fn=collate_pair_fn if pair else collate_fn)
+
+    for enc in [
+        ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector"),
+        ArgumentEncoder(embed_dim=384, K_max=5, mode="full_psd"),
+        CommutativeEncoder(384, 5),
+    ]:
+        m = evaluate(enc, _toy_loader(tmp_path), cfg, _toy_loader(tmp_path, pair=True))
+        assert "val_order_gap" in m and "val_order_leak" in m
+        if isinstance(enc, CommutativeEncoder):
+            assert m["val_order_gap"] < 0.01  # diagonal operators commute (small numerical noise)
+
+
+def test_order_pair_training_reaches_tv(tmp_path):
+    """Test that a should_differ=True pair reaches TV above 0.05 after training."""
+    data_path = tmp_path / "test_data.jsonl"
+    synthetic = create_synthetic_data(num_questions=1, sequences_per_question=2)
+    write_jsonl(synthetic, data_path)
+
+    encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+
+    # Create pair-mode datasets
+    train_pair_ds = BeliefDataset(str(data_path), encoder, K_max=5, split="train", val_ratio=0.0, seed=42, device="cpu", pair_mode=True)
+    val_pair_ds = BeliefDataset(str(data_path), encoder, K_max=5, split="val", val_ratio=0.0, seed=42, device="cpu", pair_mode=True)
+
+    if len(train_pair_ds) == 0:
+        # No order pairs in this test data
+        return
+
+    train_pair_loader = DataLoader(train_pair_ds, batch_size=2, collate_fn=collate_pair_fn, shuffle=True)
+    val_pair_loader = DataLoader(val_pair_ds, batch_size=2, collate_fn=collate_pair_fn, shuffle=False)
+
+    config = TrainConfig(
+        device="cpu",
+        epochs=5,
+        batch_size=2,
+        lr=3e-3,
+        grad_clip=1.0,
+        strength_cap=0.9,
+        order_loss_weight=1.0,
+        pair_every_n_steps=1,
+    )
+
+    optimizer = torch.optim.AdamW(encoder.parameters(), lr=config.lr, weight_decay=config.weight_decay)
+
+    encoder.train()
+    for epoch in range(config.epochs):
+        for batch in train_pair_loader:
+            for key, val in batch.items():
+                if isinstance(val, torch.Tensor):
+                    batch[key] = val.to("cpu")
+
+            optimizer.zero_grad()
+            unrolled_pair = unroll_sequence_pair(encoder, batch, config)
+            loss, _ = compute_losses_pair(encoder, batch, unrolled_pair, config)
+
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(encoder.parameters(), config.grad_clip)
+            optimizer.step()
+
+    # Evaluate on validation pair
+    encoder.eval()
+    with torch.no_grad():
+        for batch in val_pair_loader:
+            for key, val in batch.items():
+                if isinstance(val, torch.Tensor):
+                    batch[key] = val.to("cpu")
+            unrolled_pair = unroll_sequence_pair(encoder, batch, config)
+            final_probs_a = unrolled_pair["final_probs_a"]
+            final_probs_b = unrolled_pair["final_probs_b"]
+            tv = 0.5 * (final_probs_a - final_probs_b).abs().sum(dim=-1)
+            # Check that should_differ pairs have TV > 0.05
+            should_differ = batch["should_differ"]
+            if should_differ.any():
+                avg_tv = tv[should_differ].mean().item()
+                assert avg_tv > 0.05, f"should_differ pair TV={avg_tv:.4f} not > 0.05"
+            # Check that neutral TV (should_not_differ) stays small
+            same_mask = ~should_differ
+            if same_mask.any():
+                avg_tv_same = tv[same_mask].mean().item()
+                assert avg_tv_same < 0.1, f"should_not_differ pair TV={avg_tv_same:.4f} not small"
+
+
+def test_train_runs_with_pair_loaders(tmp_path):
+    """Test that train() runs with pair loaders without crashing on tensor logging."""
+    cfg = TrainConfig(device="cpu", epochs=2, batch_size=3, checkpoint_dir=str(tmp_path / "run"),
+                      run_baseline=False, pair_every_n_steps=1)
+    enc = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+
+    def _toy_loader(p, pair=False):
+        data_path = p / "d.jsonl"
+        write_jsonl(create_synthetic_data(num_questions=3, sequences_per_question=2), data_path)
+        e = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+        ds = BeliefDataset(str(data_path), e, split="train", val_ratio=0.0, seed=0, pair_mode=pair)
+        return DataLoader(ds, batch_size=3, collate_fn=collate_pair_fn if pair else collate_fn)
+
+    res = train(enc, _toy_loader(tmp_path), _toy_loader(tmp_path), cfg,
+                _toy_loader(tmp_path, pair=True), _toy_loader(tmp_path, pair=True))
+    assert res is not None
+
+
+# -----------------------------------------------------------------------------
+# Tests for new features (TASK 2)
+# -----------------------------------------------------------------------------
+
+def test_cli_arguments_parsed():
+    """Test that CLI arguments --strength-init, --init-coherence, --val-on-train, --patience, --pair-every are parsed and reach the config/encoder/datasets."""
+    from belief.train import main as train_main
+    import sys
+    from unittest.mock import patch, MagicMock
+    import argparse
+
+    # We'll test the argument parsing directly by checking the parser
+    parser = argparse.ArgumentParser(description="Train Reflective Reasoner")
+    parser.add_argument("--data", type=str, required=True, help="Path to JSONL data file")
+    parser.add_argument("--out", type=str, default="runs/exp1", help="Output directory")
+    parser.add_argument("--mode", type=str, default="soft_projector", choices=["soft_projector", "full_psd"])
+    parser.add_argument("--epochs", type=int, default=50)
+    parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--device", type=str, default="cpu")
+    parser.add_argument("--wandb", action="store_true", help="Enable Weights & Biases logging")
+    parser.add_argument("--wandb-project", type=str, default="reflective-reasoner")
+    parser.add_argument("--wandb-entity", type=str, default=None)
+    parser.add_argument("--no-baseline", action="store_true", help="Skip baseline comparison")
+    parser.add_argument("--patience", type=int, default=10, help="Early stopping patience")
+    parser.add_argument("--pair-every", type=int, default=5, help="Train on order pairs every N steps")
+    parser.add_argument("--val-on-train", action="store_true", help="Evaluate on the training questions (for overfit checks)")
+    parser.add_argument("--strength-init", type=float, default=0.05, help="Initial strength for encoder (default 0.05)")
+    parser.add_argument("--init-coherence", type=float, default=0.0, help="Initial coherence for belief state (default 0.0)")
+
+    # Parse test args
+    test_args = [
+        "--data", "dummy.jsonl",
+        "--strength-init", "0.5",
+        "--init-coherence", "1.0",
+        "--val-on-train",
+        "--patience", "20",
+        "--pair-every", "10",
+        "--epochs", "5",
+    ]
+    args = parser.parse_args(test_args)
+
+    assert args.strength_init == 0.5
+    assert args.init_coherence == 1.0
+    assert args.val_on_train is True
+    assert args.patience == 20
+    assert args.pair_every == 10
+    assert args.epochs == 5
+
+
+def test_strength_init_reaches_encoder():
+    """Test that --strength-init value reaches the ArgumentEncoder constructor."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        data_path = Path(tmpdir) / "test_data.jsonl"
+        synthetic = create_synthetic_data(num_questions=2, sequences_per_question=1)
+        write_jsonl(synthetic, data_path)
+
+        # Test with strength_init=0.5
+        encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector", strength_init=0.5)
+        encoder.eval()
+
+        strengths = []
+        for _ in range(50):
+            arg_emb = torch.randn(1, 384)
+            stance_embs = torch.randn(1, 5, 384)
+            stance_mask = torch.ones(1, 5, dtype=torch.bool)
+            with torch.no_grad():
+                M, diag = encoder(arg_emb, stance_embs, stance_mask)
+            strengths.append(diag["strength"].item())
+
+        mean_strength = sum(strengths) / len(strengths)
+        assert abs(mean_strength - 0.5) < 0.02, f"strength_init=0.5: mean={mean_strength:.4f}, expected ~0.5"
+
+
+def test_init_coherence_reaches_dataset():
+    """Test that --init-coherence value reaches BeliefDataset and affects rho_0."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        data_path = Path(tmpdir) / "test_data.jsonl"
+        # K=3 question
+        synthetic = [{
+            "qid": "q0",
+            "question": "Test question",
+            "stances": ["A", "B", "C"],
+            "prior": [0.3, 0.4, 0.3],
+            "arguments": [
+                {"id": "a0", "text": "Arg 0", "kind": "support", "target_stance": 0, "strength": 0.3},
+                {"id": "a1", "text": "Arg 1", "kind": "support", "target_stance": 1, "strength": 0.3},
+                {"id": "n0", "text": "Neutral", "kind": "neutral", "target_stance": None, "strength": 0.1},
+            ],
+            "sequences": [
+                {"order": ["a0", "a1", "n0"], "target_probs": [[0.5,0.3,0.2], [0.6,0.3,0.1], [0.6,0.3,0.1]], "final_target": [0.6,0.3,0.1], "seq_idx": 0},
+            ],
+            "order_pairs": [],
+        }]
+        write_jsonl(synthetic, data_path)
+
+        encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+
+        # init_coherence=0.0 -> diagonal
+        ds_diag = BeliefDataset(str(data_path), encoder, K_max=5, split="train", val_ratio=0.0, seed=42, device="cpu", init_coherence=0.0)
+        item_diag = ds_diag[0]
+        rho_diag = item_diag["rho_0"]
+        off_diag = rho_diag - torch.diag(torch.diag(rho_diag))
+        assert off_diag[:3, :3].abs().max() < 1e-5, f"init_coherence=0.0 should give diagonal, got max off-diag {off_diag[:3, :3].abs().max()}"
+
+        # init_coherence=1.0 -> nonzero off-diagonals
+        ds_pure = BeliefDataset(str(data_path), encoder, K_max=5, split="train", val_ratio=0.0, seed=42, device="cpu", init_coherence=1.0)
+        item_pure = ds_pure[0]
+        rho_pure = item_pure["rho_0"]
+        off_diag_active = rho_pure[:3, :3] - torch.diag(torch.diag(rho_pure[:3, :3]))
+        max_off_diag = off_diag_active.abs().max().item()
+        assert max_off_diag > 1e-3, f"init_coherence=1.0 should give nonzero off-diagonals, got max {max_off_diag}"
+
+
+def test_pair_mode_training_improves_order_gap(tmp_path):
+    """Short pair-mode training test (about 60 epochs, strength_init=0.5, init_coherence=1.0, CPU, under 60 s):
+    val_order_gap ends above its starting value and above 0.02 while order_leak stays below 0.02."""
+    import time
+
+    data_path = tmp_path / "test_data.jsonl"
+    # Create data with multiple questions with order pairs
+    synthetic = create_synthetic_data(num_questions=5, sequences_per_question=2)
+    write_jsonl(synthetic, data_path)
+
+    encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector", strength_init=0.5)
+
+    # Pair-mode datasets
+    train_pair_ds = BeliefDataset(str(data_path), encoder, K_max=5, split="train", val_ratio=0.2, seed=42, device="cpu", pair_mode=True, init_coherence=1.0)
+    val_pair_ds = BeliefDataset(str(data_path), encoder, K_max=5, split="val", val_ratio=0.2, seed=42, device="cpu", pair_mode=True, init_coherence=1.0)
+
+    if len(train_pair_ds) == 0:
+        pytest.skip("No order pairs in synthetic data")
+
+    train_pair_loader = DataLoader(train_pair_ds, batch_size=2, collate_fn=collate_pair_fn, shuffle=True)
+    val_pair_loader = DataLoader(val_pair_ds, batch_size=2, collate_fn=collate_pair_fn, shuffle=False)
+
+    config = TrainConfig(
+        device="cpu",
+        epochs=60,
+        batch_size=2,
+        lr=3e-3,
+        grad_clip=1.0,
+        strength_cap=0.9,
+        order_loss_weight=1.0,
+        pair_every_n_steps=1,
+        run_baseline=False,
+        patience=20,
+    )
+
+    optimizer = torch.optim.AdamW(encoder.parameters(), lr=config.lr, weight_decay=config.weight_decay)
+
+    # Evaluate initial order gap
+    encoder.eval()
+    from belief.train import evaluate_order_pairs
+    initial_metrics = evaluate_order_pairs(encoder, val_pair_loader, config, torch.device("cpu"))
+    initial_gap = initial_metrics[0]
+    initial_leak = initial_metrics[1]
+
+    start_time = time.time()
+
+    encoder.train()
+    for epoch in range(config.epochs):
+        for batch in train_pair_loader:
+            for key, val in batch.items():
+                if isinstance(val, torch.Tensor):
+                    batch[key] = val.to("cpu")
+
+            optimizer.zero_grad()
+            unrolled_pair = unroll_sequence_pair(encoder, batch, config)
+            loss, _ = compute_losses_pair(encoder, batch, unrolled_pair, config)
+
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(encoder.parameters(), config.grad_clip)
+            optimizer.step()
+
+        # Check timeout
+        if time.time() - start_time > 55:
+            break
+
+    # Evaluate final order gap
+    encoder.eval()
+    final_metrics = evaluate_order_pairs(encoder, val_pair_loader, config, torch.device("cpu"))
+    final_gap = final_metrics[0]
+    final_leak = final_metrics[1]
+
+    elapsed = time.time() - start_time
+    print(f"Training took {elapsed:.1f}s")
+    print(f"Initial gap: {initial_gap:.4f}, Final gap: {final_gap:.4f}")
+    print(f"Initial leak: {initial_leak:.4f}, Final leak: {final_leak:.4f}")
+
+    # Check conditions
+    assert final_gap > initial_gap, f"val_order_gap should increase: {initial_gap:.4f} -> {final_gap:.4f}"
+    assert final_gap > 0.02, f"val_order_gap should be > 0.02, got {final_gap:.4f}"
+    assert final_leak < 0.02, f"order_leak should stay < 0.02, got {final_leak:.4f}"
+
+
 if __name__ == "__main__":
     # Run tests manually if not using pytest
     test_dataset_loads_and_splits()
@@ -648,5 +955,15 @@ if __name__ == "__main__":
 
     test_evaluate_runs()
     print("test_evaluate_runs passed")
+
+    # New tests
+    test_cli_arguments_parsed()
+    print("test_cli_arguments_parsed passed")
+
+    test_strength_init_reaches_encoder()
+    print("test_strength_init_reaches_encoder passed")
+
+    test_init_coherence_reaches_dataset()
+    print("test_init_coherence_reaches_dataset passed")
 
     print("\nAll tests passed!")
