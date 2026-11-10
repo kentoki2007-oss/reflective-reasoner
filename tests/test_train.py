@@ -927,6 +927,114 @@ def test_pair_mode_training_improves_order_gap(tmp_path):
     assert final_leak < 0.02, f"order_leak should stay < 0.02, got {final_leak:.4f}"
 
 
+# -----------------------------------------------------------------------------
+# TrainConfig validation tests
+# -----------------------------------------------------------------------------
+
+def test_train_config_strength_init_validation():
+    """Test TrainConfig validates strength_init bounds."""
+    from belief.losses import TrainConfig
+
+    # Valid values
+    TrainConfig(device="cpu", strength_init=0.0)
+    TrainConfig(device="cpu", strength_init=0.5)
+    TrainConfig(device="cpu", strength_init=1.0)
+
+    # Invalid values
+    try:
+        TrainConfig(device="cpu", strength_init=-0.1)
+        assert False, "Should have raised ValueError"
+    except ValueError as e:
+        assert "strength_init" in str(e)
+
+    try:
+        TrainConfig(device="cpu", strength_init=1.1)
+        assert False, "Should have raised ValueError"
+    except ValueError as e:
+        assert "strength_init" in str(e)
+
+
+def test_train_config_init_coherence_validation():
+    """Test TrainConfig validates init_coherence bounds."""
+    from belief.losses import TrainConfig
+
+    # Valid values
+    TrainConfig(device="cpu", init_coherence=0.0)
+    TrainConfig(device="cpu", init_coherence=0.5)
+    TrainConfig(device="cpu", init_coherence=1.0)
+
+    # Invalid values
+    try:
+        TrainConfig(device="cpu", init_coherence=-0.1)
+        assert False, "Should have raised ValueError"
+    except ValueError as e:
+        assert "init_coherence" in str(e)
+
+    try:
+        TrainConfig(device="cpu", init_coherence=1.1)
+        assert False, "Should have raised ValueError"
+    except ValueError as e:
+        assert "init_coherence" in str(e)
+
+
+def test_train_config_strength_cap_validation():
+    """Test TrainConfig validates strength_cap bounds."""
+    from belief.losses import TrainConfig
+
+    # Valid values
+    TrainConfig(device="cpu", strength_cap=0.1)
+    TrainConfig(device="cpu", strength_cap=0.9)
+    TrainConfig(device="cpu", strength_cap=1.0)
+
+    # Invalid values
+    try:
+        TrainConfig(device="cpu", strength_cap=0.0)
+        assert False, "Should have raised ValueError"
+    except ValueError as e:
+        assert "strength_cap" in str(e)
+
+    try:
+        TrainConfig(device="cpu", strength_cap=1.1)
+        assert False, "Should have raised ValueError"
+    except ValueError as e:
+        assert "strength_cap" in str(e)
+
+
+def test_train_config_born_floor_validation():
+    """Test TrainConfig validates born_floor bounds."""
+    from belief.losses import TrainConfig
+
+    # Valid values
+    TrainConfig(device="cpu", born_floor=0.01)
+    TrainConfig(device="cpu", born_floor=0.5)
+    TrainConfig(device="cpu", born_floor=0.99)
+
+    # Invalid values
+    try:
+        TrainConfig(device="cpu", born_floor=0.0)
+        assert False, "Should have raised ValueError"
+    except ValueError as e:
+        assert "born_floor" in str(e)
+
+    try:
+        TrainConfig(device="cpu", born_floor=1.0)
+        assert False, "Should have raised ValueError"
+    except ValueError as e:
+        assert "born_floor" in str(e)
+
+
+def test_train_config_default_values():
+    """Test TrainConfig default values for new fields."""
+    from belief.losses import TrainConfig
+
+    config = TrainConfig(device="cpu")
+
+    assert config.strength_init == 0.05
+    assert config.init_coherence == 0.0
+    assert config.strength_cap == 0.9
+    assert config.born_floor == 0.05
+
+
 if __name__ == "__main__":
     # Run tests manually if not using pytest
     test_dataset_loads_and_splits()
@@ -965,5 +1073,21 @@ if __name__ == "__main__":
 
     test_init_coherence_reaches_dataset()
     print("test_init_coherence_reaches_dataset passed")
+
+    # TrainConfig validation tests
+    test_train_config_strength_init_validation()
+    print("test_train_config_strength_init_validation passed")
+
+    test_train_config_init_coherence_validation()
+    print("test_train_config_init_coherence_validation passed")
+
+    test_train_config_strength_cap_validation()
+    print("test_train_config_strength_cap_validation passed")
+
+    test_train_config_born_floor_validation()
+    print("test_train_config_born_floor_validation passed")
+
+    test_train_config_default_values()
+    print("test_train_config_default_values passed")
 
     print("\nAll tests passed!")

@@ -1,6 +1,45 @@
-﻿__pycache__/
-.pytest_cache/
+﻿# Python
+__pycache__/
 *.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
 .venv/
+venv/
+env/
+ENV/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Project specific
 runs/
 *.pt
+results/
+results_fixed/
+results_quick/
+*.png
+
+# Logs
+*.log
+wandb/
+
+# Distribution
+dist/
+build/
+*.egg-info/

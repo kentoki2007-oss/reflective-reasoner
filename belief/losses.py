@@ -353,6 +353,10 @@ class TrainConfig:
     # Strength cap
     strength_cap: float = 0.9  # s = strength_cap * sigmoid(...)
 
+    # Encoder initialization
+    strength_init: float = 0.05  # Initial strength for encoder
+    init_coherence: float = 0.0  # Initial coherence for belief state
+
     # Logging
     checkpoint_dir: str = "runs/default"
     wandb: bool = False
@@ -379,3 +383,7 @@ class TrainConfig:
             raise ValueError(f"strength_cap must be in (0, 1], got {self.strength_cap}")
         if self.born_floor <= 0 or self.born_floor >= 1:
             raise ValueError(f"born_floor must be in (0, 1), got {self.born_floor}")
+        if not 0 <= self.strength_init <= 1:
+            raise ValueError(f"strength_init must be in [0, 1], got {self.strength_init}")
+        if not 0 <= self.init_coherence <= 1:
+            raise ValueError(f"init_coherence must be in [0, 1], got {self.init_coherence}")

@@ -236,6 +236,8 @@ def train_and_evaluate_variant(
         strength_cap=config.strength_cap,
         log_every=config.log_every,
         verbose=config.verbose,
+        strength_init=variant.strength_init,
+        init_coherence=variant.init_coherence,
         # Loss weights
         step_loss_weight=1.0,
         final_loss_weight=2.0,

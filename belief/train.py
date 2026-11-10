@@ -1588,6 +1588,8 @@ def main():
         pair_every_n_steps=args.pair_every,
         log_every=args.log_every,
         verbose=args.verbose,
+        strength_init=args.strength_init,
+        init_coherence=args.init_coherence,
     )
 
     # Validation split: "val" by default, "train" if --val-on-train for overfit checks
