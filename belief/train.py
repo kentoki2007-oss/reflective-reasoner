@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import csv
 import json
-import os
-import sys
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -25,8 +23,6 @@ from belief.encoder import ArgumentEncoder, embed_texts
 from belief.losses import (
     TrainConfig,
     _born_probability_floor,
-    step_loss,
-    final_loss,
     neutral_loss,
     order_loss,
     strength_reg,
@@ -35,7 +31,6 @@ from belief.losses import (
 from belief.state import (
     apply_measurement,
     init_state,
-    is_valid,
     stance_probs,
     von_neumann_entropy,
 )
@@ -537,11 +532,10 @@ def collate_pair_fn(batch: list[dict[str, Any]]) -> dict[str, Any]:
 # Training utilities
 # -----------------------------------------------------------------------------
 
-from belief._tensor_utils import masked_kl_div, ensure_batch, remove_batch
+from belief._tensor_utils import masked_kl_div
 
 # Note: _masked_kl_div and _ensure_batch_t are now in belief._tensor_utils
 # This file uses masked_kl_div from _tensor_utils for the main KL computation.
-# The _ensure_batch_t helper is replaced by ensure_batch/remove_batch.
 
 
 def unroll_sequence(

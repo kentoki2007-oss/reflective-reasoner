@@ -11,23 +11,14 @@ autograd. They handle both (K, K) and (B, K, K) inputs.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
 
 import torch
 import torch.nn.functional as F
 from torch import Tensor
 
-from belief.encoder import ArgumentEncoder
-from belief.state import (
-    apply_measurement,
-    is_valid,
-    project_to_valid,
-    stance_probs,
-    von_neumann_entropy,
-)
+from belief.state import stance_probs
 from belief._tensor_utils import (
     ensure_batch,
-    remove_batch,
     masked_kl_div,
     total_variation,
 )

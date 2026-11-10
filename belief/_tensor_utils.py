@@ -7,8 +7,6 @@ to avoid duplication across train.py, losses.py, and state.py.
 
 from __future__ import annotations
 
-from typing import Any
-
 import torch
 from torch import Tensor
 

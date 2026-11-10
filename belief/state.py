@@ -10,8 +10,7 @@ All functions support both single (K, K) and batched (B, K, K) inputs.
 
 from __future__ import annotations
 
-import json
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 from typing import Any
 
 import torch
