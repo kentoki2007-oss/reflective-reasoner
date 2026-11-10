@@ -25,66 +25,12 @@ from belief.state import (
     stance_probs,
     von_neumann_entropy,
 )
-
-
-# -----------------------------------------------------------------------------
-# Utility functions
-# -----------------------------------------------------------------------------
-
-def _ensure_batch(t: Tensor) -> tuple[Tensor, bool]:
-    """Add batch dimension if input is (K, K). Returns (batched, was_batched)."""
-    if t.dim() == 2:
-        return t.unsqueeze(0), False
-    return t, True
-
-
-def _remove_batch(t: Tensor, was_batched: bool) -> Tensor:
-    """Remove batch dimension if input was not batched."""
-    return t if was_batched else t.squeeze(0)
-
-
-def _kl_div(p: Tensor, q: Tensor, eps: float = 1e-8) -> Tensor:
-    """
-    Compute KL(p || q) = sum(p * log(p / q)) with label smoothing.
-
-    Args:
-        p: Target probabilities, shape (B, K) or (K,).
-        q: Predicted probabilities, shape (B, K) or (K,).
-        eps: Label smoothing epsilon.
-
-    Returns:
-        Scalar per batch item, shape (B,) or ().
-    """
-    p_b, was_batched = _ensure_batch(p)
-    q_b, _ = _ensure_batch(q)
-
-    # Label smoothing: p_smooth = (1 - eps) * p + eps / K
-    K = p_b.shape[-1]
-    p_smooth = (1 - eps) * p_b + eps / K
-
-    # Clamp q for numerical stability
-    q_b = torch.clamp(q_b, min=1e-12)
-
-    kl = (p_smooth * (p_smooth.log() - q_b.log())).sum(dim=-1)
-    return _remove_batch(kl, was_batched)
-
-
-def _total_variation(p: Tensor, q: Tensor) -> Tensor:
-    """
-    Compute Total Variation distance TV(p, q) = 0.5 * sum(|p - q|).
-
-    Args:
-        p: Probabilities, shape (B, K) or (K,).
-        q: Probabilities, shape (B, K) or (K,).
-
-    Returns:
-        Scalar per batch item, shape (B,) or ().
-    """
-    p_b, was_batched = _ensure_batch(p)
-    q_b, _ = _ensure_batch(q)
-
-    tv = 0.5 * (p_b - q_b).abs().sum(dim=-1)
-    return _remove_batch(tv, was_batched)
+from belief._tensor_utils import (
+    ensure_batch,
+    remove_batch,
+    masked_kl_div,
+    total_variation,
+)
 
 
 def _born_probability_floor(born_probs: Tensor, floor: float = 0.05) -> Tensor:
@@ -109,6 +55,7 @@ def _born_probability_floor(born_probs: Tensor, floor: float = 0.05) -> Tensor:
 def step_loss(
     rho_sequence: Tensor,
     target_probs: Tensor,
+    stance_mask: Tensor,
     label_smoothing: float = 0.02,
 ) -> tuple[Tensor, dict[str, Tensor]]:
     """
@@ -117,6 +64,7 @@ def step_loss(
     Args:
         rho_sequence: Density matrices at each step, shape (B, T, K, K) or (T, K, K).
         target_probs: Target stance probabilities at each step, shape (B, T, K) or (T, K).
+        stance_mask: Boolean mask of valid stances, shape (B, K) or (K,).
         label_smoothing: Label smoothing epsilon for KL divergence.
 
     Returns:
@@ -136,8 +84,9 @@ def step_loss(
     probs_flat = stance_probs(rho_flat)  # (B*T, K)
     probs = probs_flat.view(B, T, K)  # (B, T, K)
 
-    # KL divergence per step
-    kl_per_step = _kl_div(target_probs, probs, eps=label_smoothing)  # (B, T)
+    # KL divergence per step with masking
+    stance_mask_expanded = stance_mask.unsqueeze(1).expand(B, T, K)  # (B, T, K)
+    kl_per_step = masked_kl_div(target_probs, probs, stance_mask_expanded, eps=label_smoothing)  # (B, T)
 
     # Average over steps, then over batch
     loss = kl_per_step.mean()
@@ -151,6 +100,7 @@ def step_loss(
 def final_loss(
     rho_final: Tensor,
     target_final: Tensor,
+    stance_mask: Tensor,
     label_smoothing: float = 0.02,
 ) -> tuple[Tensor, dict[str, Tensor]]:
     """
@@ -159,13 +109,14 @@ def final_loss(
     Args:
         rho_final: Final density matrix, shape (B, K, K) or (K, K).
         target_final: Target final probabilities, shape (B, K) or (K,).
+        stance_mask: Boolean mask of valid stances, shape (B, K) or (K,).
         label_smoothing: Label smoothing epsilon.
 
     Returns:
         Tuple of (scalar_loss, parts_dict).
     """
     probs = stance_probs(rho_final)  # (B, K) or (K,)
-    kl = _kl_div(target_final, probs, eps=label_smoothing)  # (B,) or ()
+    kl = masked_kl_div(target_final, probs, stance_mask, eps=label_smoothing)  # (B,) or ()
     loss = kl.mean()
 
     return loss, {
@@ -178,6 +129,7 @@ def neutral_loss(
     rho_before: Tensor,
     rho_after: Tensor,
     neutral_mask: Tensor,
+    stance_mask: Tensor,
 ) -> tuple[Tensor, dict[str, Tensor]]:
     """
     Penalize total variation between probs before and after neutral arguments.
@@ -186,13 +138,14 @@ def neutral_loss(
         rho_before: Density matrices before neutral arguments, shape (B, K, K) or (K, K).
         rho_after: Density matrices after neutral arguments, shape (B, K, K) or (K, K).
         neutral_mask: Boolean mask indicating which are neutral, shape (B,) or ().
+        stance_mask: Boolean mask of valid stances, shape (B, K) or (K,).
 
     Returns:
         Tuple of (scalar_loss, parts_dict).
     """
     # Ensure batch
-    rho_before_b, was_batched = _ensure_batch(rho_before)
-    rho_after_b, _ = _ensure_batch(rho_after)
+    rho_before_b, was_batched = ensure_batch(rho_before, expected_dims=3)
+    rho_after_b, _ = ensure_batch(rho_after, expected_dims=3)
 
     B, K, _ = rho_before_b.shape
 
@@ -209,7 +162,7 @@ def neutral_loss(
     probs_before = stance_probs(rho_before_b)  # (B, K)
     probs_after = stance_probs(rho_after_b)    # (B, K)
 
-    tv = _total_variation(probs_before, probs_after)  # (B,)
+    tv = total_variation(probs_before, probs_after, stance_mask)  # (B,)
 
     # Average only over neutral items
     neutral_tv = tv[neutral_mask]
@@ -226,6 +179,7 @@ def order_loss(
     final_probs_b: Tensor,
     should_differ: Tensor,
     min_tv_gap: float | Tensor = 0.1,
+    stance_mask: Tensor | None = None,
 ) -> tuple[Tensor, dict[str, Tensor]]:
     """
     Order effect loss for pairs of sequences.
@@ -236,6 +190,7 @@ def order_loss(
         should_differ: Boolean, True if sequences should produce different outcomes.
         min_tv_gap: Minimum TV distance required when should_differ=True.
                    Can be a scalar float or a per-pair tensor of shape (B,).
+        stance_mask: Optional boolean mask of valid stances, shape (B, K) or (K,).
 
     Returns:
         Tuple of (scalar_loss, parts_dict).
@@ -263,7 +218,7 @@ def order_loss(
     else:
         min_tv_gap_t = torch.tensor(min_tv_gap, device=final_probs_a.device).expand(B)
 
-    tv = _total_variation(final_probs_a, final_probs_b)  # (B,)
+    tv = total_variation(final_probs_a, final_probs_b, stance_mask)  # (B,)
 
     # Hinge loss for should_differ: max(0, min_tv_gap - TV)
     # Direct TV penalty for should_not_differ
@@ -347,7 +302,7 @@ def validity_loss(
     Returns:
         Tuple of (scalar_loss, parts_dict).
     """
-    rho_b, was_batched = _ensure_batch(rho)
+    rho_b, was_batched = ensure_batch(rho, expected_dims=3)
     B, K, _ = rho_b.shape
 
     # Trace deviation

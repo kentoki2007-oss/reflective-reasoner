@@ -453,7 +453,7 @@ def test_identical_sequences_give_zero_tv():
 
 def test_mixed_k_masked_kl():
     """Test that a question with K=3 padded to 5 gives the same masked KL as unpadded."""
-    from belief.train import _masked_kl_div
+    from belief._tensor_utils import masked_kl_div
     import torch
 
     # K=3 unpadded
@@ -461,14 +461,14 @@ def test_mixed_k_masked_kl():
     q3 = torch.tensor([[0.35, 0.35, 0.3]])
     mask3 = torch.tensor([[True, True, True]])
 
-    kl3 = _masked_kl_div(p3, q3, mask3, eps=0.02).item()
+    kl3 = masked_kl_div(p3, q3, mask3, eps=0.02).item()
 
     # K=3 padded to 5
     p5 = torch.tensor([[0.3, 0.4, 0.3, 0.0, 0.0]])
     q5 = torch.tensor([[0.35, 0.35, 0.3, 0.0, 0.0]])
     mask5 = torch.tensor([[True, True, True, False, False]])
 
-    kl5 = _masked_kl_div(p5, q5, mask5, eps=0.02).item()
+    kl5 = masked_kl_div(p5, q5, mask5, eps=0.02).item()
 
     # They should be very close (same effective K=3)
     assert abs(kl3 - kl5) < 1e-4, f"KL for K=3 ({kl3:.6f}) != KL for K=3 padded to 5 ({kl5:.6f})"

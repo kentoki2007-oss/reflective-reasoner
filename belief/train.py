@@ -537,48 +537,11 @@ def collate_pair_fn(batch: list[dict[str, Any]]) -> dict[str, Any]:
 # Training utilities
 # -----------------------------------------------------------------------------
 
-def _masked_kl_div(p: Tensor, q: Tensor, mask: Tensor, eps: float = 1e-8) -> Tensor:
-    """
-    Compute KL(p || q) with label smoothing, only over valid (masked) positions.
+from belief._tensor_utils import masked_kl_div, ensure_batch, remove_batch
 
-    Args:
-        p: Target probabilities, shape (B, K) or (K,).
-        q: Predicted probabilities, shape (B, K) or (K,).
-        mask: Boolean mask of valid positions, shape (B, K) or (K,).
-        eps: Label smoothing epsilon.
-
-    Returns:
-        Scalar loss averaged over valid positions.
-    """
-    p_b, was_batched = _ensure_batch_t(p)
-    q_b, _ = _ensure_batch_t(q)
-    mask_b, _ = _ensure_batch_t(mask)
-
-    # Convert mask to float
-    mask_f = mask_b.float()
-
-    # Number of valid stances per item
-    k_valid = mask_f.sum(-1, keepdim=True).clamp(min=1)
-
-    # Label smoothing: p_smooth = (1 - eps) * p + eps / k_valid
-    p_smooth = ((1 - eps) * p_b + eps / k_valid) * mask_f
-
-    # Clamp q for numerical stability
-    q_b = torch.clamp(q_b, min=1e-12)
-
-    # KL = sum(p_smooth * (log(p_smooth) - log(q))) over valid positions
-    kl = (p_smooth * (p_smooth.clamp_min(1e-12).log() - q_b.log()) * mask_f).sum(-1)
-
-    return kl.mean()
-
-
-def _ensure_batch_t(t: Tensor) -> tuple[Tensor, bool]:
-    """Add batch dimension if input is (K,) or (K, K). Returns (batched, was_batched)."""
-    if t.dim() == 1:
-        return t.unsqueeze(0), False
-    if t.dim() == 2:
-        return t.unsqueeze(0), False
-    return t, True
+# Note: _masked_kl_div and _ensure_batch_t are now in belief._tensor_utils
+# This file uses masked_kl_div from _tensor_utils for the main KL computation.
+# The _ensure_batch_t helper is replaced by ensure_batch/remove_batch.
 
 
 def unroll_sequence(
@@ -852,7 +815,7 @@ def compute_losses(
 
         final_losses = []
         for b in range(B):
-            loss_f = _masked_kl_div(final_targets[b], final_probs[b], stance_mask[b], eps=0.02)
+            loss_f = masked_kl_div(final_targets[b], final_probs[b], stance_mask[b], eps=0.02)
             final_losses.append(loss_f)
         loss_final = torch.stack(final_losses).mean()
         all_parts["final_loss"] = loss_final.detach()
@@ -862,6 +825,7 @@ def compute_losses(
     if config.neutral_loss_weight > 0:
         neutral_mask = batch["neutral_mask"]  # (B, T_max)
         rho_seq = unrolled["rho_sequence"]  # (B, T_max, K, K)
+        stance_mask = batch["stance_mask"]  # (B, K_max)
 
         neutral_losses = []
         for b in range(B):
@@ -870,7 +834,7 @@ def compute_losses(
                 if neutral_mask[b, t]:
                     rho_before = rho_seq[b, t-1] if t > 0 else batch["rho_0"][b]
                     rho_after = rho_seq[b, t]
-                    loss_n, parts = neutral_loss(rho_before, rho_after, torch.tensor(True, device=device))
+                    loss_n, parts = neutral_loss(rho_before, rho_after, torch.tensor(True, device=device), stance_mask[b])
                     neutral_losses.append(loss_n)
 
         if neutral_losses:
@@ -952,19 +916,8 @@ def _masked_kl_eval(p: Tensor, q: Tensor, mask: Tensor) -> float:
     Compute KL(p || q) with label smoothing over valid (masked) positions.
     Returns a Python float.
     """
-    eps = 0.02
-    p_b, was_batched = _ensure_batch_t(p)
-    q_b, _ = _ensure_batch_t(q)
-    mask_b, _ = _ensure_batch_t(mask)
-
-    mask_f = mask_b.float()
-    k_valid = mask_f.sum(-1, keepdim=True).clamp(min=1)
-
-    p_smooth = ((1 - eps) * p_b + eps / k_valid) * mask_f
-    q_b = torch.clamp(q_b, min=1e-12)
-    kl = (p_smooth * (p_smooth.clamp_min(1e-12).log() - q_b.log()) * mask_f).sum(-1)
-
-    return kl.mean().item()
+    # Use the unified masked_kl_div from _tensor_utils
+    return masked_kl_div(p, q, mask, eps=0.02).item()
 
 
 @torch.no_grad()
@@ -1544,7 +1497,7 @@ def run_baseline_comparison(
             final_probs = stance_probs(rho)
 
             # Use masked KL with label smoothing (same as main model)
-            loss = _masked_kl_div(batch["final_targets"], final_probs, batch["stance_mask"], eps=0.02).mean()
+            loss = masked_kl_div(batch["final_targets"], final_probs, batch["stance_mask"], eps=0.02).mean()
 
             loss.backward()
             torch.nn.utils.clip_grad_norm_(baseline_encoder.parameters(), baseline_config.grad_clip)
@@ -1578,7 +1531,7 @@ def run_baseline_comparison(
                     rho[active] = rho_new
 
                 final_probs = stance_probs(rho)
-                loss = _masked_kl_div(batch["final_targets"], final_probs, batch["stance_mask"], eps=0.02).mean()
+                loss = masked_kl_div(batch["final_targets"], final_probs, batch["stance_mask"], eps=0.02).mean()
                 val_losses.append(loss.item())
 
         val_loss = torch.tensor(val_losses).mean().item()

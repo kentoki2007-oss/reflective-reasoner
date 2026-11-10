@@ -17,21 +17,11 @@ from typing import Any
 import torch
 from torch import Tensor
 
+from belief._tensor_utils import ensure_batch, remove_batch
+
 
 # Type alias for density matrices
 DensityMatrix = Tensor  # shape (K, K) or (B, K, K), dtype=torch.complex64
-
-
-def _ensure_batch_dim(rho: Tensor) -> Tensor:
-    """Add batch dimension if input is (K, K). Returns (B, K, K) with B=1 if needed."""
-    if rho.dim() == 2:
-        return rho.unsqueeze(0)
-    return rho
-
-
-def _remove_batch_dim(rho: Tensor, was_batched: bool) -> Tensor:
-    """Remove batch dimension if input was not batched."""
-    return rho if was_batched else rho.squeeze(0)
 
 
 def init_state(
@@ -124,8 +114,7 @@ def is_valid(rho: Tensor, atol: float = 1e-5) -> Tensor:
     Returns:
         Boolean tensor of shape () or (B,) indicating validity per batch item.
     """
-    was_batched = rho.dim() == 3
-    rho_b = _ensure_batch_dim(rho)
+    rho_b, was_batched = ensure_batch(rho, expected_dims=3)
     B, K, _ = rho_b.shape
 
     # Check Hermitian: rho == rho^dagger (per item)
@@ -148,7 +137,7 @@ def is_valid(rho: Tensor, atol: float = 1e-5) -> Tensor:
 
     valid = is_hermitian & is_trace_one & is_psd
 
-    return valid if was_batched else valid.squeeze(0)
+    return remove_batch(valid, was_batched)
 
 
 def project_to_valid(rho: Tensor) -> Tensor:
@@ -167,8 +156,7 @@ def project_to_valid(rho: Tensor) -> Tensor:
     Returns:
         Valid density matrix of same shape.
     """
-    was_batched = rho.dim() == 3
-    rho_b = _ensure_batch_dim(rho)
+    rho_b, was_batched = ensure_batch(rho, expected_dims=3)
     B, K, _ = rho_b.shape
 
     # Step 1: Symmetrize
@@ -192,7 +180,7 @@ def project_to_valid(rho: Tensor) -> Tensor:
     traces = torch.clamp(traces, min=1e-12)
     rho_normalized = rho_reconstructed / traces.unsqueeze(-1).unsqueeze(-1)
 
-    return _remove_batch_dim(rho_normalized, was_batched)
+    return remove_batch(rho_normalized, was_batched)
 
 
 def apply_measurement(rho: Tensor, M: Tensor) -> tuple[Tensor, Tensor]:
@@ -213,8 +201,7 @@ def apply_measurement(rho: Tensor, M: Tensor) -> tuple[Tensor, Tensor]:
         - updated_rho: Same shape as input rho.
         - born_prob: Scalar or tensor of shape (B,) with the Born probability.
     """
-    was_batched = rho.dim() == 3
-    rho_b = _ensure_batch_dim(rho)
+    rho_b, was_batched = ensure_batch(rho, expected_dims=3)
     B, K, _ = rho_b.shape
 
     # Ensure M has batch dimension for broadcasting
@@ -252,7 +239,7 @@ def apply_measurement(rho: Tensor, M: Tensor) -> tuple[Tensor, Tensor]:
             rho_updated
         )
 
-    return _remove_batch_dim(rho_updated, was_batched), _remove_batch_dim(born_prob, was_batched)
+    return remove_batch(rho_updated, was_batched), remove_batch(born_prob, was_batched)
 
 
 def stance_probs(rho: Tensor) -> Tensor:
@@ -265,8 +252,7 @@ def stance_probs(rho: Tensor) -> Tensor:
     Returns:
         Real tensor of shape (K,) or (B, K) with probabilities >= 0, summing to 1.
     """
-    was_batched = rho.dim() == 3
-    rho_b = _ensure_batch_dim(rho)
+    rho_b, was_batched = ensure_batch(rho, expected_dims=3)
 
     # Diagonal elements (real part)
     probs = torch.diagonal(rho_b, dim1=-2, dim2=-1).real
@@ -277,7 +263,7 @@ def stance_probs(rho: Tensor) -> Tensor:
     probs_sum = torch.clamp(probs_sum, min=1e-12)
     probs = probs / probs_sum
 
-    return _remove_batch_dim(probs, was_batched)
+    return remove_batch(probs, was_batched)
 
 
 def von_neumann_entropy(rho: Tensor) -> Tensor:
@@ -293,8 +279,7 @@ def von_neumann_entropy(rho: Tensor) -> Tensor:
     Returns:
         Entropy scalar or tensor of shape (B,).
     """
-    was_batched = rho.dim() == 3
-    rho_b = _ensure_batch_dim(rho)
+    rho_b, was_batched = ensure_batch(rho, expected_dims=3)
 
     # Symmetrize first for numerical stability
     rho_sym = (rho_b + rho_b.conj().transpose(-2, -1)) / 2
@@ -313,7 +298,7 @@ def von_neumann_entropy(rho: Tensor) -> Tensor:
     # Entropy = -sum(lambda * log(lambda))
     entropy = -(eigvals * torch.log(eigvals)).sum(dim=-1)
 
-    return _remove_batch_dim(entropy, was_batched)
+    return remove_batch(entropy, was_batched)
 
 
 def normalized_entropy(rho: Tensor) -> Tensor:
@@ -363,8 +348,7 @@ def coherence_l1(rho: Tensor) -> Tensor:
     Returns:
         Coherence scalar or tensor of shape (B,).
     """
-    was_batched = rho.dim() == 3
-    rho_b = _ensure_batch_dim(rho)
+    rho_b, was_batched = ensure_batch(rho, expected_dims=3)
 
     # Sum of absolute values of all entries
     total_abs = rho_b.abs().sum(dim=(-2, -1))
@@ -374,7 +358,7 @@ def coherence_l1(rho: Tensor) -> Tensor:
 
     coherence = total_abs - diag_abs
 
-    return _remove_batch_dim(coherence, was_batched)
+    return remove_batch(coherence, was_batched)
 
 
 @dataclass
