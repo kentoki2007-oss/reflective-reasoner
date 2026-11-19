@@ -23,8 +23,107 @@ from typing import Any
 import torch
 import torch.nn as nn
 from torch import Tensor
+from torch.nn import functional as F
 
 from belief.state import apply_measurement, init_state, stance_probs
+
+
+class ResidualMLP(nn.Module):
+    """MLP with residual connections for better gradient flow."""
+
+    def __init__(
+        self,
+        in_dim: int,
+        hidden: int,
+        out_dim: int,
+        num_layers: int = 3,
+        dropout: float = 0.1,
+        activation: nn.Module = nn.GELU,
+        bias_last: bool = True,
+        output_activation: nn.Module | None = None,
+    ):
+        super().__init__()
+        self.layers = nn.ModuleList()
+        self.norms = nn.ModuleList()
+        self.dropouts = nn.ModuleList()
+        self.activations = nn.ModuleList()
+        self.output_activation = output_activation
+
+        dims = [in_dim] + [hidden] * (num_layers - 1) + [out_dim]
+
+        for i in range(len(dims) - 1):
+            is_last = (i == len(dims) - 2)
+            is_second_to_last = (i == len(dims) - 3)
+            # Second-to-last layer (last hidden) gets bias; last layer gets bias if bias_last=True
+            layer_bias = is_second_to_last or (is_last and bias_last)
+            self.layers.append(nn.Linear(dims[i], dims[i + 1], bias=layer_bias))
+            if i < len(dims) - 2:
+                self.norms.append(nn.LayerNorm(dims[i + 1]))
+                self.dropouts.append(nn.Dropout(dropout))
+                self.activations.append(activation())
+
+    def forward(self, x: Tensor) -> Tensor:
+        for i, layer in enumerate(self.layers):
+            residual = x if x.shape[-1] == layer.out_features else None
+            x = layer(x)
+            if i < len(self.layers) - 1:
+                x = self.norms[i](x)
+                x = self.activations[i](x)
+                x = self.dropouts[i](x)
+                if residual is not None:
+                    x = x + residual  # Residual connection
+        if self.output_activation is not None:
+            x = self.output_activation(x)
+        return x
+
+
+class CrossAttention(nn.Module):
+    """Cross-attention from query to key/value for stance-argument interaction."""
+
+    def __init__(self, embed_dim: int, num_heads: int = 4, dropout: float = 0.1):
+        super().__init__()
+        self.embed_dim = embed_dim
+        self.num_heads = num_heads
+        self.head_dim = embed_dim // num_heads
+        assert self.head_dim * num_heads == embed_dim, "embed_dim must be divisible by num_heads"
+
+        self.q_proj = nn.Linear(embed_dim, embed_dim, bias=False)
+        self.k_proj = nn.Linear(embed_dim, embed_dim, bias=False)
+        self.v_proj = nn.Linear(embed_dim, embed_dim, bias=False)
+        self.out_proj = nn.Linear(embed_dim, embed_dim, bias=False)
+        self.dropout = nn.Dropout(dropout)
+        self.scale = self.head_dim ** -0.5
+
+    def forward(
+        self,
+        query: Tensor,      # (B, K_q, embed_dim) - e.g., stance embeddings
+        key: Tensor,        # (B, K_kv, embed_dim) - e.g., argument embeddings
+        value: Tensor,      # (B, K_kv, embed_dim)
+        mask: Tensor | None = None,  # (B, K_kv) or (B, K_q, K_kv)
+    ) -> Tensor:
+        B, K_q, _ = query.shape
+        B, K_kv, _ = key.shape
+
+        q = self.q_proj(query).view(B, K_q, self.num_heads, self.head_dim).transpose(1, 2)
+        k = self.k_proj(key).view(B, K_kv, self.num_heads, self.head_dim).transpose(1, 2)
+        v = self.v_proj(value).view(B, K_kv, self.num_heads, self.head_dim).transpose(1, 2)
+
+        attn_scores = torch.matmul(q, k.transpose(-2, -1)) * self.scale
+
+        if mask is not None:
+            if mask.dim() == 2:
+                mask = mask.unsqueeze(1).unsqueeze(1)  # (B, 1, 1, K_kv)
+            elif mask.dim() == 3:
+                mask = mask.unsqueeze(1)  # (B, 1, K_q, K_kv)
+            attn_scores = attn_scores.masked_fill(~mask, float("-inf"))
+
+        attn_weights = F.softmax(attn_scores, dim=-1)
+        attn_weights = self.dropout(attn_weights)
+
+        out = torch.matmul(attn_weights, v)
+        out = out.transpose(1, 2).contiguous().view(B, K_q, self.embed_dim)
+        out = self.out_proj(out)
+        return out
 
 
 class ArgumentEncoder(nn.Module):
@@ -61,6 +160,8 @@ class ArgumentEncoder(nn.Module):
         complex_dtype: torch.dtype = torch.complex64,
         dropout: float = 0.1,
         strength_init: float = 0.05,
+        use_attention: bool = True,  # Phase 4: Enable cross-attention
+        num_attention_heads: int = 4,  # Phase 4: Number of attention heads
     ) -> None:
         """
         Initialize the ArgumentEncoder.
@@ -76,6 +177,8 @@ class ArgumentEncoder(nn.Module):
             dropout: Dropout probability for MLP layers.
             strength_init: Initial strength value (default 0.05). Controls how close
                 the initial measurement operator is to identity.
+            use_attention: Enable cross-attention between argument and stances (Phase 4).
+            num_attention_heads: Number of attention heads for cross-attention (Phase 4).
         """
         super().__init__()
 
@@ -91,68 +194,71 @@ class ArgumentEncoder(nn.Module):
         self.complex_dtype = complex_dtype
         self.dropout = dropout
         self.strength_init = strength_init
+        self.use_attention = use_attention
+
+        # Cross-attention from stances to argument (Phase 4)
+        if use_attention:
+            self.cross_attn = CrossAttention(embed_dim, num_heads=num_attention_heads, dropout=dropout)
+            self.attn_norm = nn.LayerNorm(embed_dim)
 
         # Shared MLP for stance relevance logits (r_k)
         # Input: [arg_emb ; stance_emb_k ; arg_emb * stance_emb_k] -> 3 * embed_dim
         # Last layer has no bias because softmax is invariant to constant shifts
-        self.relevance_mlp = nn.Sequential(
-            nn.Linear(3 * embed_dim, hidden),
-            nn.LayerNorm(hidden),
-            nn.GELU(),
-            nn.Dropout(dropout),
-            nn.Linear(hidden, hidden),
-            nn.LayerNorm(hidden),
-            nn.GELU(),
-            nn.Dropout(dropout),
-            nn.Linear(hidden, 1, bias=False),  # Output: scalar logit r_k per stance
+        self.relevance_mlp = ResidualMLP(
+            in_dim=3 * embed_dim,
+            hidden=hidden,
+            out_dim=1,
+            num_layers=3,
+            dropout=dropout,
+            bias_last=False,
         )
 
         # Strength head: operates on pooled representation
         # Pooled = mean over stances of [arg_emb ; stance_emb_k ; arg_emb * stance_emb_k]
-        self.strength_head = nn.Sequential(
-            nn.Linear(3 * embed_dim, hidden),
-            nn.LayerNorm(hidden),
-            nn.GELU(),
-            nn.Dropout(dropout),
-            nn.Linear(hidden, 1),  # Single scalar per sample
-            nn.Sigmoid(),  # Output in (0, 1)
+        self.strength_head = ResidualMLP(
+            in_dim=3 * embed_dim,
+            hidden=hidden,
+            out_dim=1,
+            num_layers=3,
+            dropout=dropout,
+            output_activation=nn.Sigmoid(),
         )
 
         # Mode-specific heads
         if mode == "soft_projector":
             # Complex direction vector heads: real and imag parts per stance
             # These produce the components of the complex direction vector v
-            self.dir_real_head = nn.Sequential(
-                nn.Linear(3 * embed_dim, hidden),
-                nn.LayerNorm(hidden),
-                nn.GELU(),
-                nn.Dropout(dropout),
-                nn.Linear(hidden, 1),  # Real part per stance
+            self.dir_real_head = ResidualMLP(
+                in_dim=3 * embed_dim,
+                hidden=hidden,
+                out_dim=1,
+                num_layers=3,
+                dropout=dropout,
             )
-            self.dir_imag_head = nn.Sequential(
-                nn.Linear(3 * embed_dim, hidden),
-                nn.LayerNorm(hidden),
-                nn.GELU(),
-                nn.Dropout(dropout),
-                nn.Linear(hidden, 1),  # Imag part per stance
+            self.dir_imag_head = ResidualMLP(
+                in_dim=3 * embed_dim,
+                hidden=hidden,
+                out_dim=1,
+                num_layers=3,
+                dropout=dropout,
             )
         elif mode == "full_psd":
             # For full_psd mode: predict complex B matrix of shape (K, r) with r=2
             self.r = 2  # Rank of B
             # Predict real and imag parts of B separately
-            self.B_real_head = nn.Sequential(
-                nn.Linear(3 * embed_dim, hidden),
-                nn.LayerNorm(hidden),
-                nn.GELU(),
-                nn.Dropout(dropout),
-                nn.Linear(hidden, self.r),  # r real values per stance
+            self.B_real_head = ResidualMLP(
+                in_dim=3 * embed_dim,
+                hidden=hidden,
+                out_dim=self.r,
+                num_layers=3,
+                dropout=dropout,
             )
-            self.B_imag_head = nn.Sequential(
-                nn.Linear(3 * embed_dim, hidden),
-                nn.LayerNorm(hidden),
-                nn.GELU(),
-                nn.Dropout(dropout),
-                nn.Linear(hidden, self.r),  # r imag values per stance
+            self.B_imag_head = ResidualMLP(
+                in_dim=3 * embed_dim,
+                hidden=hidden,
+                out_dim=self.r,
+                num_layers=3,
+                dropout=dropout,
             )
 
         # Initialize weights so that at start: s ~ 0.05, v is random unit norm
@@ -183,9 +289,20 @@ class ArgumentEncoder(nn.Module):
         for head in heads_to_init:
             for m in head.modules():
                 if isinstance(m, nn.Linear):
-                    nn.init.xavier_uniform_(m.weight, gain=0.1)
+                    # Use smaller gain for better stability with residual connections
+                    nn.init.xavier_uniform_(m.weight, gain=0.05)
                     if m.bias is not None:
                         nn.init.zeros_(m.bias)
+
+        # Initialize cross-attention with small weights
+        if self.use_attention:
+            with torch.no_grad():
+                for m in self.cross_attn.modules():
+                    if isinstance(m, nn.Linear):
+                        # Use larger gain for attention to allow learning
+                        nn.init.xavier_uniform_(m.weight, gain=0.1)
+                        if m.bias is not None:
+                            nn.init.zeros_(m.bias)
 
     def _build_stance_features(
         self,
@@ -269,6 +386,19 @@ class ArgumentEncoder(nn.Module):
 
         B, K, _ = stance_embs.shape
         device = arg_emb.device
+
+        # Cross-attention: stances attend to argument (Phase 4)
+        if self.use_attention:
+            # Query: stances, Key/Value: argument (expanded to K)
+            arg_expanded = arg_emb.unsqueeze(1).expand(B, K, self.embed_dim)
+            attn_out = self.cross_attn(
+                query=stance_embs,  # (B, K, embed_dim)
+                key=arg_expanded,   # (B, K, embed_dim)
+                value=arg_expanded, # (B, K, embed_dim)
+                mask=stance_mask,
+            )
+            # Residual connection + layer norm
+            stance_embs = self.attn_norm(stance_embs + attn_out)
 
         # Build per-stance features
         features = self._build_stance_features(arg_emb, stance_embs)  # (B, K, 3*embed_dim)
@@ -594,6 +724,45 @@ class ArgumentEncoder(nn.Module):
             }
         finally:
             self.train(was_training)
+
+    def get_measurement_operator(
+        self,
+        arg_emb: Tensor,
+        strength: float,
+        K_max: int,
+        target_stance: int | None = None,
+        stance_embs: Tensor | None = None,
+        stance_mask: Tensor | None = None,
+    ) -> Tensor:
+        """
+        Simplified interface for getting measurement operator (compatible with harness).
+
+        Creates default stance embeddings if not provided, calls forward, returns M.
+
+        Args:
+            arg_emb: Argument embedding of shape (embed_dim,).
+            strength: Argument strength (not directly used, forward computes its own).
+            K_max: Number of stances (should match self.K_max).
+            target_stance: Target stance index (used to create stance_mask if provided).
+            stance_embs: Optional stance embeddings of shape (K, embed_dim).
+            stance_mask: Optional stance mask of shape (K,).
+
+        Returns:
+            Measurement operator M of shape (K, K).
+        """
+        if stance_embs is None:
+            # Create simple default stance embeddings (random but fixed)
+            torch.manual_seed(42)
+            stance_embs = torch.randn(K_max, self.embed_dim, dtype=arg_emb.dtype, device=arg_emb.device)
+
+        if stance_mask is None and target_stance is not None:
+            # Create mask that highlights the target stance
+            stance_mask = torch.zeros(K_max, dtype=torch.bool, device=arg_emb.device)
+            stance_mask[target_stance] = True
+
+        # Call forward
+        M, _ = self.forward(arg_emb, stance_embs, stance_mask)
+        return M
 
     def extra_repr(self) -> str:
         return f"embed_dim={self.embed_dim}, K_max={self.K_max}, mode={self.mode}"

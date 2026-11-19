@@ -357,6 +357,19 @@ class TrainConfig:
     strength_init: float = 0.05  # Initial strength for encoder
     init_coherence: float = 0.0  # Initial coherence for belief state
 
+    # Probability floor for KL (prevents infinite KL when target has mass on zero-prob stance)
+    prob_floor: float = 1e-4
+
+    # Strength regularization (Phase 2)
+    strength_l1_weight: float = 0.0  # Additional L1 weight on strength (default OFF)
+
+    # Order loss warmup (Phase 2)
+    order_loss_warmup_epochs: int = 0  # Ramp order loss weight from 0 to 1 over this many epochs (0 = off)
+
+    # Strength floor (Phase 2)
+    strength_floor_epochs: int = 0  # Number of epochs to enforce strength floor (0 = off)
+    strength_floor_value: float = 0.1  # Minimum mean strength during floor epochs
+
     # Logging
     checkpoint_dir: str = "runs/default"
     wandb: bool = False
@@ -369,6 +382,10 @@ class TrainConfig:
     # Early stopping
     patience: int = 10
     min_delta: float = 1e-4
+
+    # Fair comparison mode (Phase 3): disable early stopping, best model reloading, and best model saving
+    # When True: trains for all epochs, returns final epoch model, no best model checkpointing
+    fair_comparison: bool = False
 
     # Baseline comparison
     run_baseline: bool = True
@@ -387,3 +404,13 @@ class TrainConfig:
             raise ValueError(f"strength_init must be in [0, 1], got {self.strength_init}")
         if not 0 <= self.init_coherence <= 1:
             raise ValueError(f"init_coherence must be in [0, 1], got {self.init_coherence}")
+        if self.prob_floor < 0 or self.prob_floor >= 1:
+            raise ValueError(f"prob_floor must be in [0, 1), got {self.prob_floor}")
+        if not 0 <= self.strength_l1_weight:
+            raise ValueError(f"strength_l1_weight must be >= 0, got {self.strength_l1_weight}")
+        if self.order_loss_warmup_epochs < 0:
+            raise ValueError(f"order_loss_warmup_epochs must be >= 0, got {self.order_loss_warmup_epochs}")
+        if self.strength_floor_epochs < 0:
+            raise ValueError(f"strength_floor_epochs must be >= 0, got {self.strength_floor_epochs}")
+        if not 0 <= self.strength_floor_value <= 1:
+            raise ValueError(f"strength_floor_value must be in [0, 1], got {self.strength_floor_value}")

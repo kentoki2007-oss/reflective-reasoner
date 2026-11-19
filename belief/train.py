@@ -30,9 +30,18 @@ from belief.losses import (
 )
 from belief.state import (
     apply_measurement,
+    conflict,
     init_state,
+    normalized_entropy,
     stance_probs,
     von_neumann_entropy,
+)
+from belief._tensor_utils import (
+    coherence_l1,
+    masked_kl_div,
+    normalized_shannon_entropy,
+    purity,
+    shannon_entropy,
 )
 
 
@@ -754,6 +763,7 @@ def compute_losses(
     batch: dict[str, Any],
     unrolled: dict[str, Any],
     config: TrainConfig,
+    epoch: int = 0,
 ) -> tuple[Tensor, dict[str, Tensor]]:
     """
     Compute all loss components for a batch.
@@ -785,7 +795,7 @@ def compute_losses(
     total_loss = torch.tensor(0.0, device=device)
     all_parts = {}
 
-    # Step loss - use masked KL div over valid stances
+    # Step loss - use masked KL div over valid stances with prob_floor
     if config.step_loss_weight > 0:
         probs_flat = stance_probs(rho_seq_valid)  # (N_valid, K_max)
 
@@ -794,22 +804,19 @@ def compute_losses(
         stance_mask_expanded = stance_mask.unsqueeze(1).expand(B, T_max, K_max)  # (B, T_max, K_max)
         stance_mask_valid = stance_mask_expanded[step_mask]  # (N_valid, K_max)
 
-        # Vectorized KL computation
-        p_smooth = ((1 - 0.02) * target_valid + 0.02 / stance_mask_valid.sum(-1, keepdim=True).clamp(min=1)) * stance_mask_valid.float()
-        probs_clamped = torch.clamp(probs_flat, min=1e-12)
-        kl_per_step = (p_smooth * (p_smooth.clamp_min(1e-12).log() - probs_clamped.log()) * stance_mask_valid.float()).sum(-1)
-        loss_step = kl_per_step.mean()
+        # Use masked_kl_div with prob_floor from config
+        loss_step = masked_kl_div(target_valid, probs_flat, stance_mask_valid, eps=0.02, prob_floor=config.prob_floor)
         all_parts["step_loss"] = loss_step.detach()
         total_loss = total_loss + config.step_loss_weight * loss_step
 
-    # Final loss - use masked KL div over valid stances
+    # Final loss - use masked KL div over valid stances with prob_floor
     if config.final_loss_weight > 0:
         final_probs = unrolled["final_probs"]  # (B, K_max)
         final_targets = batch["final_targets"]  # (B, K_max)
 
         final_losses = []
         for b in range(B):
-            loss_f = masked_kl_div(final_targets[b], final_probs[b], stance_mask[b], eps=0.02)
+            loss_f = masked_kl_div(final_targets[b], final_probs[b], stance_mask[b], eps=0.02, prob_floor=config.prob_floor)
             final_losses.append(loss_f)
         loss_final = torch.stack(final_losses).mean()
         all_parts["final_loss"] = loss_final.detach()
@@ -844,6 +851,22 @@ def compute_losses(
         loss_strength, parts = strength_reg(strengths_valid)
         all_parts.update({f"strength_{k}": v for k, v in parts.items()})
         total_loss = total_loss + config.strength_reg_weight * loss_strength
+
+    # Additional L1 strength regularization (Phase 2)
+    if config.strength_l1_weight > 0:
+        strengths_valid = unrolled["strengths"][step_mask]
+        l1_loss = strengths_valid.abs().mean()
+        all_parts["strength_l1_extra"] = l1_loss.detach()
+        total_loss = total_loss + config.strength_l1_weight * l1_loss
+
+    # Strength floor penalty (Phase 2) - soft penalty keeping mean strength above floor for first N epochs
+    if config.strength_floor_epochs > 0 and epoch < config.strength_floor_epochs:
+        strengths_valid = unrolled["strengths"][step_mask]
+        mean_strength = strengths_valid.mean()
+        # Soft penalty: relu(floor - mean_strength)
+        floor_penalty = torch.relu(config.strength_floor_value - mean_strength)
+        all_parts["strength_floor_penalty"] = floor_penalty.detach()
+        total_loss = total_loss + floor_penalty
 
     # Born probability floor penalty
     if config.born_floor_weight > 0:
@@ -905,13 +928,16 @@ def compute_losses_pair(
 # Validation metrics
 # -----------------------------------------------------------------------------
 
-def _masked_kl_eval(p: Tensor, q: Tensor, mask: Tensor) -> float:
+def _masked_kl_eval(p: Tensor, q: Tensor, mask: Tensor, prob_floor: float = 0.0) -> tuple[float, float]:
     """
     Compute KL(p || q) with label smoothing over valid (masked) positions.
-    Returns a Python float.
+    Returns a tuple of (floored_kl, raw_kl) as Python floats.
     """
-    # Use the unified masked_kl_div from _tensor_utils
-    return masked_kl_div(p, q, mask, eps=0.02).item()
+    # Floored KL
+    floored_kl = masked_kl_div(p, q, mask, eps=0.02, prob_floor=prob_floor).item()
+    # Raw KL (no prob_floor)
+    raw_kl = masked_kl_div(p, q, mask, eps=0.02, prob_floor=0.0).item()
+    return floored_kl, raw_kl
 
 
 @torch.no_grad()
@@ -936,11 +962,17 @@ def evaluate(
     encoder.eval()
     device = next(encoder.parameters()).device
 
-    all_kl = []
-    all_final_kl = []
+    all_kl_floored = []
+    all_kl_raw = []
+    all_final_kl_floored = []
+    all_final_kl_raw = []
     all_argmax_acc = []
     all_neutral_tv = []
-    all_mean_entropy = []
+    all_mean_vn_entropy = []
+    all_mean_shannon_entropy = []
+    all_mean_norm_shannon_entropy = []
+    all_mean_purity = []
+    all_mean_coherence_l1 = []
     all_mean_strength = []
     all_mean_born = []
 
@@ -968,17 +1000,19 @@ def evaluate(
         stance_mask_expanded = stance_mask.unsqueeze(1).expand(-1, T_max, -1)  # (B, T_max, K_max)
         stance_mask_valid = stance_mask_expanded[step_mask]  # (N_valid, K_max)
 
-        # Compute KL per step over valid stances
+        # Compute KL per step over valid stances (both floored and raw)
         for i in range(rho_seq_valid.shape[0]):
-            kl_val = _masked_kl_eval(target_valid[i], probs_valid[i], stance_mask_valid[i])
-            all_kl.append(kl_val)
+            kl_floored, kl_raw = _masked_kl_eval(target_valid[i], probs_valid[i], stance_mask_valid[i], config.prob_floor)
+            all_kl_floored.append(kl_floored)
+            all_kl_raw.append(kl_raw)
 
-        # Final KL - over valid stances per batch item
+        # Final KL - over valid stances per batch item (both floored and raw)
         final_probs = unrolled["final_probs"]
         final_targets = batch["final_targets"]
         for b in range(len(seq_lens)):
-            kl_val = _masked_kl_eval(final_targets[b], final_probs[b], batch["stance_mask"][b])
-            all_final_kl.append(kl_val)
+            kl_floored, kl_raw = _masked_kl_eval(final_targets[b], final_probs[b], batch["stance_mask"][b], config.prob_floor)
+            all_final_kl_floored.append(kl_floored)
+            all_final_kl_raw.append(kl_raw)
 
         # Argmax accuracy - only over valid stances
         for b in range(len(seq_lens)):
@@ -1005,9 +1039,22 @@ def evaluate(
                     tv = 0.5 * (stance_probs(rho_before) - stance_probs(rho_after)).abs().sum().item()
                     all_neutral_tv.append(tv)
 
-        # Entropy - use final density matrix, not probabilities
-        entropy = von_neumann_entropy(unrolled["final_rho"]).mean().item()
-        all_mean_entropy.append(entropy)
+        # Entropy metrics - use final density matrix
+        vn_entropy = von_neumann_entropy(unrolled["final_rho"]).mean().item()
+        all_mean_vn_entropy.append(vn_entropy)
+
+        # Shannon entropy and normalized Shannon entropy of stance probabilities
+        final_probs_all = stance_probs(unrolled["final_rho"])
+        for b in range(len(seq_lens)):
+            mask = batch["stance_mask"][b]
+            sh_ent = shannon_entropy(final_probs_all[b], mask).item()
+            norm_sh_ent = normalized_shannon_entropy(final_probs_all[b], mask).item()
+            pur = purity(unrolled["final_rho"][b]).item()
+            coh = coherence_l1(unrolled["final_rho"][b]).item()
+            all_mean_shannon_entropy.append(sh_ent)
+            all_mean_norm_shannon_entropy.append(norm_sh_ent)
+            all_mean_purity.append(pur)
+            all_mean_coherence_l1.append(coh)
 
         # Strength and Born prob stats - only over valid steps
         strengths_valid = unrolled["strengths"][step_mask]
@@ -1016,11 +1063,17 @@ def evaluate(
         all_mean_born.append(born_valid.mean().item())
 
     metrics = {
-        "val_mean_kl": float(torch.tensor(all_kl).mean()) if all_kl else 0.0,
-        "val_final_kl": float(torch.tensor(all_final_kl).mean()) if all_final_kl else 0.0,
+        "val_mean_kl_floored": float(torch.tensor(all_kl_floored).mean()) if all_kl_floored else 0.0,
+        "val_mean_kl_raw": float(torch.tensor(all_kl_raw).mean()) if all_kl_raw else 0.0,
+        "val_final_kl_floored": float(torch.tensor(all_final_kl_floored).mean()) if all_final_kl_floored else 0.0,
+        "val_final_kl_raw": float(torch.tensor(all_final_kl_raw).mean()) if all_final_kl_raw else 0.0,
         "val_argmax_acc": float(torch.tensor(all_argmax_acc).mean()) if all_argmax_acc else 0.0,
         "val_neutral_tv": float(torch.tensor(all_neutral_tv).mean()) if all_neutral_tv else 0.0,
-        "val_mean_entropy": float(torch.tensor(all_mean_entropy).mean()) if all_mean_entropy else 0.0,
+        "val_mean_vn_entropy": float(torch.tensor(all_mean_vn_entropy).mean()) if all_mean_vn_entropy else 0.0,
+        "val_mean_shannon_entropy": float(torch.tensor(all_mean_shannon_entropy).mean()) if all_mean_shannon_entropy else 0.0,
+        "val_mean_norm_shannon_entropy": float(torch.tensor(all_mean_norm_shannon_entropy).mean()) if all_mean_norm_shannon_entropy else 0.0,
+        "val_mean_purity": float(torch.tensor(all_mean_purity).mean()) if all_mean_purity else 0.0,
+        "val_mean_coherence_l1": float(torch.tensor(all_mean_coherence_l1).mean()) if all_mean_coherence_l1 else 0.0,
         "val_mean_strength": float(torch.tensor(all_mean_strength).mean()) if all_mean_strength else 0.0,
         "val_mean_born": float(torch.tensor(all_mean_born).mean()) if all_mean_born else 0.0,
     }
@@ -1225,21 +1278,33 @@ def train(
     scaler = None  # No AMP
 
     # Save initial model (epoch 0) to handle case where no epoch improves
-    torch.save({
-        "epoch": -1,
-        "model_state_dict": encoder.state_dict(),
-        "optimizer_state_dict": optimizer.state_dict(),
-        "config": asdict(config),
-        "val_metrics": {},
-    }, checkpoint_dir / "best_model.pt")
+    # Skip in fair_comparison mode
+    if not config.fair_comparison:
+        torch.save({
+            "epoch": -1,
+            "model_state_dict": encoder.state_dict(),
+            "optimizer_state_dict": optimizer.state_dict(),
+            "config": asdict(config),
+            "val_metrics": {},
+        }, checkpoint_dir / "best_model.pt")
 
     # Set up pair training iterator
     pair_loader_iter = iter(train_pair_loader) if train_pair_loader is not None else None
+
+    # curves.csv logging (Phase 2) - one row per epoch with all metrics
+    curves_path = checkpoint_dir / "curves.csv"
+    curves_initialized = False
 
     for epoch in range(config.epochs):
         encoder.train()
         epoch_losses = []
         epoch_parts = {}
+
+        # Compute order loss weight for this epoch (warmup)
+        if config.order_loss_warmup_epochs > 0 and epoch < config.order_loss_warmup_epochs:
+            order_loss_weight = config.order_loss_weight * (epoch + 1) / config.order_loss_warmup_epochs
+        else:
+            order_loss_weight = config.order_loss_weight
 
         for batch_idx, batch in enumerate(train_loader):
             # Move to device
@@ -1252,8 +1317,8 @@ def train(
             # Unroll single sequences
             unrolled = unroll_sequence(encoder, batch, config)
 
-            # Compute losses
-            loss, parts = compute_losses(encoder, batch, unrolled, config)
+            # Compute losses (pass epoch for strength floor)
+            loss, parts = compute_losses(encoder, batch, unrolled, config, epoch=epoch)
 
             # Every pair_every_n_steps, also train on order pairs
             if train_pair_loader is not None and global_step % config.pair_every_n_steps == 0:
@@ -1271,8 +1336,12 @@ def train(
                 # Unroll pair
                 unrolled_pair = unroll_sequence_pair(encoder, pair_batch, config)
 
-                # Compute pair loss
+                # Compute pair loss with warmup weight
                 pair_loss, pair_parts = compute_losses_pair(encoder, pair_batch, unrolled_pair, config)
+                # Apply warmup to order loss
+                if "order_loss" in pair_parts:
+                    pair_loss = pair_loss - config.order_loss_weight * pair_parts["order_loss"] + order_loss_weight * pair_parts["order_loss"]
+                    pair_parts["order_loss"] = order_loss_weight * pair_parts["order_loss"]
 
                 # Add to total loss
                 loss = loss + pair_loss
@@ -1315,7 +1384,7 @@ def train(
         val_metrics = evaluate(encoder, val_loader, config, val_pair_loader)
 
         # Learning rate scheduling on composite loss (includes order effects)
-        val_loss = val_metrics["val_final_kl"]
+        val_loss = val_metrics["val_final_kl_floored"]
         order_gap = val_metrics.get("val_order_gap", 0.0)
         order_leak = val_metrics.get("val_order_leak", 0.0)
         composite_loss = val_loss + max(0.0, config.order_gap_target - order_gap) + order_leak
@@ -1335,10 +1404,15 @@ def train(
         if (epoch + 1) % config.log_every == 0 or is_final_epoch:
             print(f"\nEpoch {epoch+1}/{config.epochs} Summary:")
             print(f"  Train Loss: {epoch_log['train_loss']:.4f}")
-            print(f"  Val Final KL: {val_metrics['val_final_kl']:.4f}")
+            print(f"  Val Final KL (floored): {val_metrics['val_final_kl_floored']:.4f}")
+            print(f"  Val Final KL (raw): {val_metrics['val_final_kl_raw']:.4f}")
             print(f"  Val Argmax Acc: {val_metrics['val_argmax_acc']:.4f}")
             print(f"  Val Neutral TV: {val_metrics['val_neutral_tv']:.4f}")
-            print(f"  Val Mean Entropy: {val_metrics['val_mean_entropy']:.4f}")
+            print(f"  Val Mean VN Entropy: {val_metrics['val_mean_vn_entropy']:.4f}")
+            print(f"  Val Mean Shannon Entropy: {val_metrics['val_mean_shannon_entropy']:.4f}")
+            print(f"  Val Mean Norm Shannon Entropy: {val_metrics['val_mean_norm_shannon_entropy']:.4f}")
+            print(f"  Val Mean Purity: {val_metrics['val_mean_purity']:.4f}")
+            print(f"  Val Mean Coherence L1: {val_metrics['val_mean_coherence_l1']:.4f}")
             print(f"  Val Mean Strength: {val_metrics['val_mean_strength']:.4f}")
             print(f"  Val Mean Born: {val_metrics['val_mean_born']:.4f}")
             if "val_order_gap" in val_metrics:
@@ -1349,7 +1423,7 @@ def train(
         if ((epoch + 1) % config.log_every == 0 or is_final_epoch) and val_metrics["val_mean_strength"] > 0.8 and val_metrics["val_mean_born"] < 0.05:
             print("  WARNING: High strength but low Born probability - possible gaming!")
 
-        # CSV logging - open file only for this write (always log every epoch)
+        # CSV logging (train_log.csv) - open file only for this write (always log every epoch)
         with open(csv_path, "a", newline="") as csv_file:
             if not csv_initialized:
                 fieldnames = list(epoch_log.keys())
@@ -1360,13 +1434,46 @@ def train(
                 csv_writer = csv.DictWriter(csv_file, fieldnames=list(epoch_log.keys()))
             csv_writer.writerow(epoch_log)
 
+        # curves.csv logging (Phase 2) - one row per epoch with all metrics
+        with open(curves_path, "a", newline="") as curves_file:
+            curves_row = {
+                "epoch": epoch + 1,
+                "train_loss": epoch_log["train_loss"],
+                "train_step_loss": epoch_log.get("train_step_loss", 0.0),
+                "train_final_loss": epoch_log.get("train_final_loss", 0.0),
+                "train_neutral_loss": epoch_log.get("train_neutral_loss", 0.0),
+                "train_order_loss": epoch_log.get("train_order_loss", 0.0),
+                "train_strength_reg_loss": epoch_log.get("train_strength_reg_loss", 0.0),
+                "train_born_floor_penalty": epoch_log.get("train_born_floor_penalty", 0.0),
+                "val_final_kl_floored": val_metrics["val_final_kl_floored"],
+                "val_final_kl_raw": val_metrics["val_final_kl_raw"],
+                "val_argmax_acc": val_metrics["val_argmax_acc"],
+                "val_order_gap": val_metrics.get("val_order_gap", 0.0),
+                "val_order_leak": val_metrics.get("val_order_leak", 0.0),
+                "val_mean_strength": val_metrics["val_mean_strength"],
+                "val_mean_shannon_entropy": val_metrics["val_mean_shannon_entropy"],
+                "val_mean_norm_shannon_entropy": val_metrics["val_mean_norm_shannon_entropy"],
+                "val_mean_purity": val_metrics["val_mean_purity"],
+                "val_mean_vn_entropy": val_metrics["val_mean_vn_entropy"],
+                "val_mean_coherence_l1": val_metrics["val_mean_coherence_l1"],
+                "val_mean_born": val_metrics["val_mean_born"],
+            }
+            if not curves_initialized:
+                fieldnames = list(curves_row.keys())
+                curves_writer = csv.DictWriter(curves_file, fieldnames=fieldnames)
+                curves_writer.writeheader()
+                curves_initialized = True
+            else:
+                curves_writer = csv.DictWriter(curves_file, fieldnames=list(curves_row.keys()))
+            curves_writer.writerow(curves_row)
+
         # W&B logging
         if config.wandb:
             import wandb
             wandb.log(epoch_log, step=epoch)
 
         # Checkpoint - include order effects in model selection
-        val_loss = val_metrics["val_final_kl"]
+        val_loss = val_metrics["val_final_kl_floored"]
         # Add order term: encourage large gap for should_differ, small leak for should_not_differ
         order_gap = val_metrics.get("val_order_gap", 0.0)
         order_leak = val_metrics.get("val_order_leak", 0.0)
@@ -1374,39 +1481,56 @@ def train(
         order_penalty = max(0.0, config.order_gap_target - order_gap) + order_leak
         composite_loss = val_loss + order_penalty
 
-        if composite_loss < best_val_loss - config.min_delta:
-            best_val_loss = composite_loss
-            patience_counter = 0
-            # Save best model
-            torch.save({
-                "epoch": epoch,
-                "model_state_dict": encoder.state_dict(),
-                "optimizer_state_dict": optimizer.state_dict(),
-                "config": asdict(config),
-                "val_metrics": val_metrics,
-            }, checkpoint_dir / "best_model.pt")
-            print(f"  -> Saved best model (composite_loss={composite_loss:.4f}, val_final_kl={val_loss:.4f}, order_gap={order_gap:.4f}, order_leak={order_leak:.4f})")
+        if not config.fair_comparison:
+            if composite_loss < best_val_loss - config.min_delta:
+                best_val_loss = composite_loss
+                patience_counter = 0
+                # Save best model
+                torch.save({
+                    "epoch": epoch,
+                    "model_state_dict": encoder.state_dict(),
+                    "optimizer_state_dict": optimizer.state_dict(),
+                    "config": asdict(config),
+                    "val_metrics": val_metrics,
+                }, checkpoint_dir / "best_model.pt")
+                print(f"  -> Saved best model (composite_loss={composite_loss:.4f}, val_final_kl={val_loss:.4f}, order_gap={order_gap:.4f}, order_leak={order_leak:.4f})")
+            else:
+                patience_counter += 1
+                # Only early stop if patience > 0
+                if config.patience > 0 and patience_counter >= config.patience:
+                    print(f"Early stopping at epoch {epoch+1}")
+                    break
         else:
-            patience_counter += 1
-            # Only early stop if patience > 0
-            if config.patience > 0 and patience_counter >= config.patience:
-                print(f"Early stopping at epoch {epoch+1}")
-                break
+            # In fair_comparison mode: no best model saving, no early stopping
+            # Just track best_val_loss for return value
+            if composite_loss < best_val_loss:
+                best_val_loss = composite_loss
 
     if config.wandb:
         import wandb
         wandb.finish()
 
-    # Load best model
-    checkpoint = torch.load(checkpoint_dir / "best_model.pt", map_location=device)
-    encoder.load_state_dict(checkpoint["model_state_dict"])
+    if not config.fair_comparison:
+        # Load best model
+        checkpoint = torch.load(checkpoint_dir / "best_model.pt", map_location=device)
+        encoder.load_state_dict(checkpoint["model_state_dict"])
 
-    return {
-        "history": history,
-        "best_val_loss": best_val_loss,
-        "best_epoch": checkpoint["epoch"],
-        "final_metrics": evaluate(encoder, val_loader, config, val_pair_loader),
-    }
+        return {
+            "history": history,
+            "best_val_loss": best_val_loss,
+            "best_epoch": checkpoint["epoch"],
+            "final_metrics": evaluate(encoder, val_loader, config, val_pair_loader),
+        }
+    else:
+        # Fair comparison: return final epoch metrics from history (no best model reloading)
+        # The encoder is already at the final epoch state
+        final_metrics = history[-1] if history else {}
+        return {
+            "history": history,
+            "best_val_loss": best_val_loss,
+            "best_epoch": config.epochs - 1,  # Final epoch
+            "final_metrics": final_metrics,
+        }
 
 
 def run_baseline_comparison(
@@ -1564,6 +1688,12 @@ def main():
     parser.add_argument("--init-coherence", type=float, default=0.0, help="Initial coherence for belief state (default 0.0)")
     parser.add_argument("--log-every", type=int, default=10, help="Print epoch summary every N epochs (default 10)")
     parser.add_argument("--verbose", action="store_true", help="Print per-step training logs")
+    # Phase 2 options
+    parser.add_argument("--prob-floor", type=float, default=1e-4, help="Probability floor for KL divergence (default 1e-4)")
+    parser.add_argument("--strength-l1-weight", type=float, default=0.0, help="Additional L1 weight on strength (default 0.0, off)")
+    parser.add_argument("--order-loss-warmup-epochs", type=int, default=0, help="Ramp order loss weight 0->1 over this many epochs (default 0, off)")
+    parser.add_argument("--strength-floor-epochs", type=int, default=0, help="Enforce strength floor for first N epochs (default 0, off)")
+    parser.add_argument("--strength-floor-value", type=float, default=0.1, help="Minimum mean strength during floor epochs (default 0.1)")
 
     args = parser.parse_args()
 
@@ -1590,6 +1720,12 @@ def main():
         verbose=args.verbose,
         strength_init=args.strength_init,
         init_coherence=args.init_coherence,
+        # Phase 2 options
+        prob_floor=args.prob_floor,
+        strength_l1_weight=args.strength_l1_weight,
+        order_loss_warmup_epochs=args.order_loss_warmup_epochs,
+        strength_floor_epochs=args.strength_floor_epochs,
+        strength_floor_value=args.strength_floor_value,
     )
 
     # Validation split: "val" by default, "train" if --val-on-train for overfit checks

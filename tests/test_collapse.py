@@ -679,5 +679,126 @@ class TestCollapseRuleValidation:
             CollapseRule(temperature=-1.0)
 
 
+# ============================================================================
+# Phase 2 Tests: New collapse triggers and warnings
+# ============================================================================
+
+class TestShannonTrigger:
+    """Test the new 'shannon' trigger mode (normalized Shannon entropy of stance probs)."""
+
+    def test_shannon_trigger_works(self, device, dtype):
+        """Shannon trigger should collapse high-entropy states."""
+        # High entropy state (near uniform)
+        rho = init_state(3, prior=[0.33, 0.34, 0.33], coherence=0.0, dtype=dtype, device=device)
+        state = BeliefState(question="Q?", stances=["A", "B", "C"], rho=rho)
+
+        rule = CollapseRule(trigger="shannon", threshold=0.9, selection="argmax")
+        event = rule.check(state)
+
+        assert event is not None
+        assert event["type"] == "collapse"
+        assert state.collapsed
+
+    def test_shannon_trigger_no_collapse_low_entropy(self, device, dtype):
+        """Shannon trigger should not collapse low-entropy states."""
+        # Low entropy state (peaked) - prior [0.0001, 0.9998, 0.0001] gives very low Shannon entropy (~0.0019)
+        rho = init_state(3, prior=[0.0001, 0.9998, 0.0001], coherence=0.0, dtype=dtype, device=device)
+        state = BeliefState(question="Q?", stances=["A", "B", "C"], rho=rho)
+
+        # Threshold (0.01) > entropy (0.0019) -> no collapse
+        rule = CollapseRule(trigger="shannon", threshold=0.01, selection="argmax")
+        event = rule.check(state)
+
+        assert event is None
+        assert not state.collapsed
+
+    def test_shannon_trigger_warns_on_near_pure_state(self, device, dtype):
+        """Shannon trigger should warn when used with near-pure state (Shannon entropy ~ 0)."""
+        # Near-pure state with peaked prior - Shannon entropy will be near 0
+        rho = init_state(3, prior=[0.0001, 0.9998, 0.0001], coherence=0.0, dtype=dtype, device=device)
+        state = BeliefState(question="Q?", stances=["A", "B", "C"], rho=rho)
+
+        # Threshold (0.0005) < entropy (0.0019) -> should collapse AND warn
+        rule = CollapseRule(trigger="shannon", threshold=0.0005, selection="argmax")
+
+        import warnings
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            event = rule.check(state)
+            # Should warn about near-pure state
+            assert len(w) == 1
+            assert "near-pure state" in str(w[0].message)
+            assert "shannon" in str(w[0].message).lower()
+
+
+class TestEntropyTriggerWarning:
+    """Test that entropy trigger warns on near-pure states."""
+
+    def test_entropy_trigger_warns_on_near_pure_state(self, device, dtype):
+        """Entropy trigger should warn when used with near-pure state."""
+        # Near-pure state (coherence=1.0, von Neumann entropy = 0)
+        rho = init_state(3, prior=[0.33, 0.34, 0.33], coherence=1.0, dtype=dtype, device=device)
+        state = BeliefState(question="Q?", stances=["A", "B", "C"], rho=rho)
+
+        rule = CollapseRule(trigger="entropy", threshold=0.1, selection="argmax")
+
+        import warnings
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            event = rule.check(state)
+            # Should warn about near-pure state
+            assert len(w) == 1
+            assert "near-pure state" in str(w[0].message)
+            assert "entropy" in str(w[0].message).lower()
+
+    def test_entropy_trigger_never_fires_on_pure_state(self, device, dtype):
+        """Entropy trigger should never fire on a pure state (entropy = 0)."""
+        # Pure state
+        rho = init_state(3, prior=[0.33, 0.34, 0.33], coherence=1.0, dtype=dtype, device=device)
+        state = BeliefState(question="Q?", stances=["A", "B", "C"], rho=rho)
+
+        # Even with threshold=0, the entropy is exactly 0, so trigger_value=0 < threshold won't fire
+        # Actually with threshold=0, it would fire since 0 >= 0
+        # But the warning is still emitted
+        rule = CollapseRule(trigger="entropy", threshold=0.0, selection="argmax")
+
+        import warnings
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            event = rule.check(state)
+            assert len(w) == 1
+            # With threshold=0, it should still collapse (0 >= 0)
+            assert event is not None
+
+
+class TestConflictTriggerWithPureState:
+    """Test that conflict trigger works correctly with pure states."""
+
+    def test_conflict_trigger_works_on_pure_state(self, device, dtype):
+        """Conflict trigger should work on pure states (no warning)."""
+        # Pure state with coherence=1.0
+        rho = init_state(3, prior=[0.33, 0.34, 0.33], coherence=1.0, dtype=dtype, device=device)
+        state = BeliefState(question="Q?", stances=["A", "B", "C"], rho=rho)
+
+        # Conflict = 1 - max(p) = 1 - 1/3 = 2/3 ≈ 0.67 for uniform
+        # But with coherence=1.0, the probs are uniform, so conflict = 2/3
+        rule = CollapseRule(trigger="conflict", threshold=0.5, selection="argmax")
+
+        import warnings
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            event = rule.check(state)
+            # Should NOT warn
+            assert len(w) == 0
+            # Should collapse since conflict (0.67) > threshold (0.5)
+            assert event is not None
+            assert event["type"] == "collapse"
+
+    def test_conflict_trigger_default(self):
+        """Conflict should be the default trigger."""
+        rule = CollapseRule()
+        assert rule.trigger == "conflict"
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

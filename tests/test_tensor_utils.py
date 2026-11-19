@@ -109,6 +109,34 @@ class TestMaskedKLDiv:
         kl = masked_kl_div(p, q, mask)
         assert kl.item() < 1e-5
 
+    def test_kl_div_with_prob_floor(self):
+        """Test that prob_floor gives finite KL when target has mass on zero-prob stance."""
+        # Pure state: q = [1.0, 0.0, 0.0] (stance 0 has prob 1, others 0)
+        # Target p has mass on stance 1: p = [0.0, 1.0, 0.0]
+        # Without prob_floor, KL would be infinite (log(0))
+        # With prob_floor=1e-4, KL should be finite
+        p = torch.tensor([[0.0, 1.0, 0.0]])
+        q = torch.tensor([[1.0, 0.0, 0.0]])
+        mask = torch.tensor([[True, True, True]])
+
+        # Raw KL (no floor) - should be very large due to clamping
+        kl_raw = masked_kl_div(p, q, mask, prob_floor=0.0)
+        # Floored KL - should be finite and much smaller
+        kl_floored = masked_kl_div(p, q, mask, prob_floor=1e-4)
+
+        # Floored KL should be finite
+        assert torch.isfinite(kl_floored)
+        # Floored KL should be smaller than raw (because floor prevents extreme values)
+        assert kl_floored < kl_raw
+
+        # Test with batched inputs
+        p_batched = torch.tensor([[0.0, 1.0, 0.0], [0.5, 0.5, 0.0]])
+        q_batched = torch.tensor([[1.0, 0.0, 0.0], [0.5, 0.5, 0.0]])
+        mask_batched = torch.tensor([[True, True, True], [True, True, True]])
+
+        kl_floored_batched = masked_kl_div(p_batched, q_batched, mask_batched, prob_floor=1e-4)
+        assert torch.isfinite(kl_floored_batched)
+
 
 class TestTotalVariation:
     """Tests for total_variation function."""

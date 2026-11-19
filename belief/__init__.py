@@ -21,6 +21,16 @@ from belief.state import (
 
 from belief.encoder import ArgumentEncoder, embed_texts
 from belief.losses import TrainConfig
+from belief.data_augmentation import (
+    mixup_embeddings,
+    sequence_reorder,
+    inject_embedding_noise,
+    label_smooth_targets,
+    stance_probs_to_soft_targets,
+    gradient_monitor,
+    curriculum_scheduler,
+    augment_training_batch,
+)
 
 __all__ = [
     # state
@@ -41,6 +51,15 @@ __all__ = [
     "embed_texts",
     # losses
     "TrainConfig",
+    # data_augmentation
+    "mixup_embeddings",
+    "sequence_reorder",
+    "inject_embedding_noise",
+    "label_smooth_targets",
+    "stance_probs_to_soft_targets",
+    "gradient_monitor",
+    "curriculum_scheduler",
+    "augment_training_batch",
 ]
 
 __version__ = "0.1.0"

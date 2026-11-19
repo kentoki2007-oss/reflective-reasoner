@@ -276,7 +276,9 @@ def test_non_commutativity():
     """
     # Seed BEFORE building the encoder so its initial weights are reproducible
     torch.manual_seed(123)
-    encoder = ArgumentEncoder(embed_dim=384, K_max=3, hidden=128, mode="soft_projector")
+    # Use use_attention=False to match the baseline encoder capability.
+    # Attention is a new feature (Phase 4) that requires different training dynamics.
+    encoder = ArgumentEncoder(embed_dim=384, K_max=3, hidden=128, mode="soft_projector", use_attention=False)
     encoder.train()
 
     # Create two distinct argument embeddings

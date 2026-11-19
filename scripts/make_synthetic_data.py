@@ -24,6 +24,39 @@ from typing import Any
 # JSONL Schema Definition
 # -----------------------------------------------------------------------------
 
+# Pattern definitions for order-effect generation
+PATTERNS = {
+    "framing_first_last": (
+        "A framing/context-setting argument (kind='support', target_stance=X) appears first vs. last. "
+        "When first, it reframes how subsequent arguments are interpreted, changing the final stance. "
+        "When last, it arrives too late to change the interpretation. should_differ=True for first-vs-last pairs."
+    ),
+    "primacy_anchor": (
+        "The first argument (primacy anchor) sets a strong initial stance that subsequent arguments only weakly modify. "
+        "Reordering changes which argument gets the primacy advantage. should_differ=True for different-first pairs."
+    ),
+    "commuting_opposed": (
+        "Arguments are independent pieces of evidence (e.g., support stance A, support stance B). "
+        "Order of independent considerations must not change the final distribution. "
+        "ALL order_pairs MUST have should_differ=False. min_tv_gap=0."
+    ),
+    "pair_specific": (
+        "Order effect exists only for a specific pair of arguments (e.g., A then B differs from B then A, "
+        "but other reorderings don't matter). should_differ=True only for the specific interacting pair."
+    ),
+    "multi_framing": (
+        "Multiple framing arguments at different positions. Only the first framing argument that appears "
+        "captures the interpretation. should_differ=True when comparing sequences with different first framings."
+    ),
+    "neutral_noise": (
+        "Arguments are mostly neutral or weak; order effects are small or absent. "
+        "Mostly should_differ=False pairs, with at most one should_differ=True pair for a subtle framing."
+    ),
+}
+
+VALID_PATTERNS = set(PATTERNS.keys())
+VALID_SOURCES = {"hand", "llm"}
+
 SCHEMA_DESCRIPTION = """
 JSONL Schema (one question per line):
 {
@@ -31,6 +64,8 @@ JSONL Schema (one question per line):
   "question": "str",                     # The question text
   "stances": ["str", ...],               # List of K stance descriptions (3 <= K <= 5)
   "prior": [float, ...],                 # Length-K probability vector, sums to 1
+  "pattern": "str",                      # Order-effect pattern (see PATTERNS dict)
+  "source": "str",                       # "hand" or "llm"
   "arguments": [                         # List of argument objects
     {
       "id": "str",                       # Unique argument identifier
@@ -73,9 +108,10 @@ def build_generation_prompt(
     max_stances: int = 5,
     min_arguments: int = 4,
     max_arguments: int = 8,
-    min_sequences: int = 2,
+    min_sequences: int = 3,
     max_sequences: int = 4,
     topics: list[str] | None = None,
+    pattern: str | None = None,
 ) -> str:
     """
     Build a prompt for a strong LLM to generate synthetic data.
@@ -89,6 +125,7 @@ def build_generation_prompt(
         min_sequences: Minimum sequences per question.
         max_sequences: Maximum sequences per question.
         topics: Optional list of topic areas to focus on.
+        pattern: Optional pattern name from PATTERNS. If provided, includes pattern-specific instructions.
 
     Returns:
         Prompt string for the LLM.
@@ -111,6 +148,8 @@ def build_generation_prompt(
         "question": "What is peace?",
         "stances": ["absence of conflict", "inner stillness", "justice"],
         "prior": [0.3, 0.3, 0.4],
+        "pattern": "framing_first_last",
+        "source": "hand",
         "arguments": [
             {"id": "a0", "text": "Peace needs no war.", "kind": "support", "target_stance": 0, "strength": 0.6},
             {"id": "a1", "text": "A silent mind is peaceful.", "kind": "oppose", "target_stance": 0, "strength": 0.5},
@@ -127,14 +166,24 @@ def build_generation_prompt(
     import json
     example_json = json.dumps(example_row)
 
+    pattern_section = ""
+    if pattern:
+        if pattern not in PATTERNS:
+            raise ValueError(f"Unknown pattern: {pattern}. Valid: {sorted(VALID_PATTERNS)}")
+        pattern_section = f"""
+PATTERN: {pattern}
+{PATTERNS[pattern]}
+"""
+
     prompt = f"""You are an expert at creating structured reasoning datasets. Generate {num_questions} questions in the exact JSONL format specified below.
 
 TOPICS: {topic_str}
+{min_sequences}-{max_sequences} sequences per question
 
 CONSTRAINTS:
 - Each question has K stances where {min_stances} <= K <= {max_stances}
 - Each question has {min_arguments}-{max_arguments} arguments
-- Each question has 3-4 sequences (different orderings of arguments)
+- Each question has {min_sequences}-{max_sequences} sequences (different orderings of arguments)
 - Arguments have kind: "support", "oppose", or "neutral"
 - Strength is a float in [0, 1]
 - target_probs at each step must be a valid probability distribution (sums to 1, all >= 0)
@@ -142,6 +191,8 @@ CONSTRAINTS:
 - min_tv_gap is the minimum Total Variation distance required when should_differ=True
 - Every question must have at least one order_pair with should_differ=True and at least one with should_differ=False
 - Use a wide variety of topics across the generated questions; do not reuse the same topic
+- "pattern" field must be one of: {sorted(VALID_PATTERNS)}
+- "source" field must be "hand" or "llm"
 
 {SCHEMA_DESCRIPTION}
 
@@ -155,6 +206,7 @@ IMPORTANT RULES:
 4. For "neutral" arguments: target probs should stay NEARLY THE SAME (small TV from previous)
 5. All probabilities must sum to 1.0 exactly (within 1e-6)
 6. All indices must be valid (0 <= target_stance < K, 0 <= seq_a,seq_b < num_sequences)
+7. seq_a MUST NOT equal seq_b in any order_pair
 
 ORDER-EFFECT RULE (apply consistently):
 - should_differ=True ONLY when one argument reframes how the question should be read
@@ -164,6 +216,7 @@ ORDER-EFFECT RULE (apply consistently):
   the order of independent considerations must not change the final distribution (TV <= 0.05).
 - Both sequences in a pair must contain exactly the same arguments, only reordered.
 - Roughly half of all order_pairs should be should_differ=False.
+{pattern_section}
 
 Generate {num_questions} diverse questions now. Output ONLY the JSONL lines, no explanations.
 """
@@ -197,14 +250,24 @@ def validate_row(row: dict[str, Any]) -> ValidationResult:
     errors = []
     warnings = []
 
-    # Required fields
-    required = ["qid", "question", "stances", "prior", "arguments", "sequences", "order_pairs"]
+    # Required fields (including new pattern and source)
+    required = ["qid", "question", "stances", "prior", "pattern", "source", "arguments", "sequences", "order_pairs"]
     for field_name in required:
         if field_name not in row:
             errors.append(f"Missing required field: {field_name}")
 
     if errors:
         return ValidationResult(qid=qid, valid=False, errors=errors, warnings=warnings)
+
+    # Pattern validation
+    pattern = row.get("pattern")
+    if pattern not in VALID_PATTERNS:
+        errors.append(f"Invalid pattern '{pattern}'. Must be one of: {sorted(VALID_PATTERNS)}")
+
+    # Source validation
+    source = row.get("source")
+    if source not in VALID_SOURCES:
+        errors.append(f"Invalid source '{source}'. Must be one of: {sorted(VALID_SOURCES)}")
 
     # Stances
     stances = row["stances"]
@@ -222,6 +285,12 @@ def validate_row(row: dict[str, Any]) -> ValidationResult:
             errors.append(f"Prior sums to {prior_sum:.6f}, not 1.0")
         if any(p < 0 for p in prior):
             errors.append("Prior contains negative values")
+
+    # Pattern-specific validation: commuting_opposed requires all should_differ=False
+    if pattern == "commuting_opposed":
+        for p_idx, pair in enumerate(row.get("order_pairs", [])):
+            if pair.get("should_differ", False):
+                errors.append(f"Order pair {p_idx}: pattern 'commuting_opposed' requires should_differ=False")
 
     # Arguments
     arg_ids = set()
@@ -332,6 +401,8 @@ def validate_row(row: dict[str, Any]) -> ValidationResult:
 
         seq_a = pair["seq_a"]
         seq_b = pair["seq_b"]
+        if seq_a == seq_b:
+            errors.append(f"Order pair {p_idx}: seq_a and seq_b must be different (got {seq_a})")
         if not (0 <= seq_a < num_sequences):
             errors.append(f"Order pair {p_idx}: seq_a={seq_a} out of range [0, {num_sequences})")
         if not (0 <= seq_b < num_sequences):
@@ -465,9 +536,10 @@ Examples:
     prompt_parser.add_argument("--max-stances", type=int, default=5)
     prompt_parser.add_argument("--min-arguments", type=int, default=4)
     prompt_parser.add_argument("--max-arguments", type=int, default=8)
-    prompt_parser.add_argument("--min-sequences", type=int, default=2)
+    prompt_parser.add_argument("--min-sequences", type=int, default=3)
     prompt_parser.add_argument("--max-sequences", type=int, default=4)
     prompt_parser.add_argument("--topics", nargs="+", help="Topic areas")
+    prompt_parser.add_argument("--pattern", type=str, choices=sorted(VALID_PATTERNS), help="Order-effect pattern to focus on")
 
     # Validate command
     validate_parser = subparsers.add_parser("validate", help="Validate a JSONL file")
@@ -486,6 +558,7 @@ Examples:
             min_sequences=args.min_sequences,
             max_sequences=args.max_sequences,
             topics=args.topics,
+            pattern=args.pattern,
         )
         print(prompt)
 

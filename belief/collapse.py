@@ -27,9 +27,10 @@ from belief.state import (
     is_valid,
     project_to_valid,
 )
+from belief._tensor_utils import normalized_shannon_entropy
 
 
-TriggerMode = Literal["entropy", "conflict", "coherence_time"]
+TriggerMode = Literal["entropy", "shannon", "conflict", "coherence_time"]
 SelectionMode = Literal["argmax", "sample"]
 PostCollapseMode = Literal["pure", "soft"]
 
@@ -44,8 +45,9 @@ class CollapseRule:
 
     Attributes:
         trigger: What triggers collapse.
-            - "entropy": collapse when normalized_entropy(rho) >= threshold
-            - "conflict": collapse when conflict(rho) >= threshold
+            - "entropy": collapse when normalized von Neumann entropy(rho) >= threshold
+            - "shannon": collapse when normalized Shannon entropy of stance probs >= threshold
+            - "conflict": collapse when conflict(rho) >= threshold (DEFAULT; works with pure states)
             - "coherence_time": accumulate tension tau += normalized_entropy(rho) * dt;
               collapse when tau >= threshold (reset tau after collapse)
         threshold: Float threshold for the trigger.
@@ -65,7 +67,7 @@ class CollapseRule:
             and allow the state to evolve again. Event type "reopened" is logged.
     """
 
-    trigger: TriggerMode = "entropy"
+    trigger: TriggerMode = "conflict"
     threshold: float = 0.8
     selection: SelectionMode = "argmax"
     temperature: float = 1.0
@@ -76,8 +78,8 @@ class CollapseRule:
 
     def __post_init__(self):
         """Validate parameters on creation."""
-        if self.trigger not in ("entropy", "conflict", "coherence_time"):
-            raise ValueError(f"trigger must be 'entropy', 'conflict', or 'coherence_time', got {self.trigger}")
+        if self.trigger not in ("entropy", "shannon", "conflict", "coherence_time"):
+            raise ValueError(f"trigger must be 'entropy', 'shannon', 'conflict', or 'coherence_time', got {self.trigger}")
         if self.selection not in ("argmax", "sample"):
             raise ValueError(f"selection must be 'argmax' or 'sample', got {self.selection}")
         if self.post_collapse not in ("pure", "soft"):
@@ -153,6 +155,30 @@ class CollapseRule:
         # Compute trigger value based on mode
         if self.trigger == "entropy":
             trigger_value = normalized_entropy(state.rho).item()
+            # Warn if using entropy trigger with near-pure state (von Neumann entropy ~ 0)
+            vn_entropy = normalized_entropy(state.rho).item()
+            if vn_entropy < 0.05:
+                import warnings
+                warnings.warn(
+                    f"CollapseRule: trigger='entropy' with near-pure state (von Neumann entropy={vn_entropy:.4f}). "
+                    "Entropy trigger will never fire on pure states. "
+                    "Consider using trigger='conflict' (default) or trigger='shannon' instead.",
+                    UserWarning,
+                    stacklevel=2
+                )
+        elif self.trigger == "shannon":
+            trigger_value = normalized_shannon_entropy(stance_probs(state.rho)).item()
+            # Warn if using shannon trigger with near-pure state (Shannon entropy ~ 0)
+            sh_entropy = normalized_shannon_entropy(stance_probs(state.rho)).item()
+            if sh_entropy < 0.05:
+                import warnings
+                warnings.warn(
+                    f"CollapseRule: trigger='shannon' with near-pure state (normalized Shannon entropy={sh_entropy:.4f}). "
+                    "Shannon trigger will never fire on pure states. "
+                    "Consider using trigger='conflict' (default) instead.",
+                    UserWarning,
+                    stacklevel=2
+                )
         elif self.trigger == "conflict":
             trigger_value = conflict(state.rho).item()
         else:  # coherence_time

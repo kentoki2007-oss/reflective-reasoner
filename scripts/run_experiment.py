@@ -132,6 +132,7 @@ def loo_folds(questions: list[dict]) -> list[tuple[list[dict], list[dict]]]:
 
 def write_jsonl(questions: list[dict], path: Path):
     """Write questions to JSONL file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w") as f:
         for q in questions:
             f.write(json.dumps(q) + "\n")
@@ -147,7 +148,9 @@ def train_and_evaluate_variant(
     variant: VariantConfig,
     config: ExperimentConfig,
     tmp_dir: Path,
+    out_dir: Path,
     seed: int,
+    fold_idx: int = 0,
 ) -> dict[str, dict[str, float]]:
     """
     Train a single variant and evaluate on BOTH training and held-out questions.
@@ -228,10 +231,11 @@ def train_and_evaluate_variant(
         lr=config.lr,
         seed=seed,
         device=config.device,
-        checkpoint_dir=str(tmp_dir / "checkpoints" / variant.name),
+        checkpoint_dir=str(out_dir / "checkpoints" / variant.name / f"fold_{fold_idx}"),
         wandb=False,
         run_baseline=False,
         patience=config.patience,  # 0 = off
+        fair_comparison=True,  # Phase 3: fair comparison mode - no early stopping, no best model reloading
         pair_every_n_steps=1 if has_pairs else 5,
         strength_cap=config.strength_cap,
         log_every=config.log_every,
@@ -274,14 +278,36 @@ def train_and_evaluate_variant(
 
     return {
         "train": {
-            "final_kl": train_metrics["val_final_kl"],
+            "final_kl_floored": train_metrics["val_final_kl_floored"],
+            "final_kl_raw": train_metrics["val_final_kl_raw"],
+            "mean_kl_floored": train_metrics["val_mean_kl_floored"],
+            "mean_kl_raw": train_metrics["val_mean_kl_raw"],
             "argmax_acc": train_metrics["val_argmax_acc"],
+            "neutral_tv": train_metrics["val_neutral_tv"],
+            "mean_vn_entropy": train_metrics["val_mean_vn_entropy"],
+            "mean_shannon_entropy": train_metrics["val_mean_shannon_entropy"],
+            "mean_norm_shannon_entropy": train_metrics["val_mean_norm_shannon_entropy"],
+            "mean_purity": train_metrics["val_mean_purity"],
+            "mean_coherence_l1": train_metrics["val_mean_coherence_l1"],
+            "mean_strength": train_metrics["val_mean_strength"],
+            "mean_born": train_metrics["val_mean_born"],
             "order_gap": train_metrics.get("val_order_gap", 0.0),
             "order_leak": train_metrics.get("val_order_leak", 0.0),
         },
         "val": {
-            "final_kl": val_metrics.get("final_kl", val_metrics.get("val_final_kl", 0.0)),
+            "final_kl_floored": val_metrics.get("final_kl_floored", val_metrics.get("val_final_kl_floored", 0.0)),
+            "final_kl_raw": val_metrics.get("final_kl_raw", val_metrics.get("val_final_kl_raw", 0.0)),
+            "mean_kl_floored": val_metrics.get("mean_kl_floored", val_metrics.get("val_mean_kl_floored", 0.0)),
+            "mean_kl_raw": val_metrics.get("mean_kl_raw", val_metrics.get("val_mean_kl_raw", 0.0)),
             "argmax_acc": val_metrics.get("argmax_acc", val_metrics.get("val_argmax_acc", 0.0)),
+            "neutral_tv": val_metrics.get("neutral_tv", val_metrics.get("val_neutral_tv", 0.0)),
+            "mean_vn_entropy": val_metrics.get("mean_vn_entropy", val_metrics.get("val_mean_vn_entropy", 0.0)),
+            "mean_shannon_entropy": val_metrics.get("mean_shannon_entropy", val_metrics.get("val_mean_shannon_entropy", 0.0)),
+            "mean_norm_shannon_entropy": val_metrics.get("mean_norm_shannon_entropy", val_metrics.get("val_mean_norm_shannon_entropy", 0.0)),
+            "mean_purity": val_metrics.get("mean_purity", val_metrics.get("val_mean_purity", 0.0)),
+            "mean_coherence_l1": val_metrics.get("mean_coherence_l1", val_metrics.get("val_mean_coherence_l1", 0.0)),
+            "mean_strength": val_metrics.get("mean_strength", val_metrics.get("val_mean_strength", 0.0)),
+            "mean_born": val_metrics.get("mean_born", val_metrics.get("val_mean_born", 0.0)),
             "order_gap": val_metrics.get("order_gap", val_metrics.get("val_order_gap", 0.0)),
             "order_leak": val_metrics.get("order_leak", val_metrics.get("val_order_leak", 0.0)),
         }
@@ -365,37 +391,59 @@ def run_experiment(config: ExperimentConfig) -> dict[str, Any]:
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = Path(tmp_dir)
 
-            for variant in VARIANTS:
-                print(f"\n--- Training {variant.name} ---")
-                try:
-                    metrics = train_and_evaluate_variant(
-                        train_qs, val_qs, variant, config, tmp_path,
-                        seed=config.seeds * fold_idx + hash(variant.name) % 1000
-                    )
-                    for split in ["train", "val"]:
-                        for metric_name, value in metrics[split].items():
-                            all_results[variant.name][metric_name][split].append(value)
-                    print(f"  train_final_kl: {metrics['train']['final_kl']:.4f}")
-                    print(f"  train_argmax_acc: {metrics['train']['argmax_acc']:.4f}")
-                    print(f"  train_order_gap: {metrics['train']['order_gap']:.4f}")
-                    print(f"  train_order_leak: {metrics['train']['order_leak']:.4f}")
-                    print(f"  val_final_kl: {metrics['val']['final_kl']:.4f}")
-                    print(f"  val_argmax_acc: {metrics['val']['argmax_acc']:.4f}")
-                    print(f"  val_order_gap: {metrics['val']['order_gap']:.4f}")
-                    print(f"  val_order_leak: {metrics['val']['order_leak']:.4f}")
-                except Exception as e:
-                    print(f"  ERROR: {e}")
-                    import traceback
-                    traceback.print_exc()
-                    for split in ["train", "val"]:
-                        for metric_name in ["final_kl", "argmax_acc", "order_gap", "order_leak"]:
-                            all_results[variant.name][metric_name][split].append(float("nan"))
+            # All metric names we track
+    ALL_METRICS = [
+        "final_kl_floored", "final_kl_raw", "mean_kl_floored", "mean_kl_raw",
+        "argmax_acc", "neutral_tv",
+        "mean_vn_entropy", "mean_shannon_entropy", "mean_norm_shannon_entropy",
+        "mean_purity", "mean_coherence_l1",
+        "mean_strength", "mean_born",
+        "order_gap", "order_leak",
+    ]
+
+    for variant in VARIANTS:
+        print(f"\n--- Training {variant.name} ---")
+        try:
+            metrics = train_and_evaluate_variant(
+                train_qs, val_qs, variant, config, tmp_path, Path(config.out_dir),
+                seed=config.seeds * fold_idx + hash(variant.name) % 1000,
+                fold_idx=fold_idx
+            )
+            for split in ["train", "val"]:
+                for metric_name, value in metrics[split].items():
+                    all_results[variant.name][metric_name][split].append(value)
+            # Print key metrics
+            print(f"  train_final_kl_floored: {metrics['train']['final_kl_floored']:.4f}")
+            print(f"  train_final_kl_raw: {metrics['train']['final_kl_raw']:.4f}")
+            print(f"  train_argmax_acc: {metrics['train']['argmax_acc']:.4f}")
+            print(f"  train_order_gap: {metrics['train']['order_gap']:.4f}")
+            print(f"  train_order_leak: {metrics['train']['order_leak']:.4f}")
+            print(f"  train_mean_vn_entropy: {metrics['train']['mean_vn_entropy']:.4f}")
+            print(f"  train_mean_shannon_entropy: {metrics['train']['mean_shannon_entropy']:.4f}")
+            print(f"  train_mean_purity: {metrics['train']['mean_purity']:.4f}")
+            print(f"  train_mean_coherence_l1: {metrics['train']['mean_coherence_l1']:.4f}")
+            print(f"  val_final_kl_floored: {metrics['val']['final_kl_floored']:.4f}")
+            print(f"  val_final_kl_raw: {metrics['val']['final_kl_raw']:.4f}")
+            print(f"  val_argmax_acc: {metrics['val']['argmax_acc']:.4f}")
+            print(f"  val_order_gap: {metrics['val']['order_gap']:.4f}")
+            print(f"  val_order_leak: {metrics['val']['order_leak']:.4f}")
+            print(f"  val_mean_vn_entropy: {metrics['val']['mean_vn_entropy']:.4f}")
+            print(f"  val_mean_shannon_entropy: {metrics['val']['mean_shannon_entropy']:.4f}")
+            print(f"  val_mean_purity: {metrics['val']['mean_purity']:.4f}")
+            print(f"  val_mean_coherence_l1: {metrics['val']['mean_coherence_l1']:.4f}")
+        except Exception as e:
+            print(f"  ERROR: {e}")
+            import traceback
+            traceback.print_exc()
+            for split in ["train", "val"]:
+                for metric_name in ALL_METRICS:
+                    all_results[variant.name][metric_name][split].append(float("nan"))
 
     # Compute summary statistics
     summary = {}
     for variant_name in all_results:
         summary[variant_name] = {}
-        for metric_name in ["final_kl", "argmax_acc", "order_gap", "order_leak"]:
+        for metric_name in ALL_METRICS:
             summary[variant_name][metric_name] = {
                 "train": mean_std_ci(all_results[variant_name][metric_name]["train"]),
                 "val": mean_std_ci(all_results[variant_name][metric_name]["val"]),
@@ -414,21 +462,40 @@ def run_experiment(config: ExperimentConfig) -> dict[str, Any]:
 
     do_nothing_summary = mean_std_ci(do_nothing_kls)
     summary["do_nothing"] = {
-        "final_kl": {"train": do_nothing_summary, "val": do_nothing_summary},
+        "final_kl_floored": {"train": do_nothing_summary, "val": do_nothing_summary},
+        "final_kl_raw": {"train": do_nothing_summary, "val": do_nothing_summary},
+        "mean_kl_floored": {"train": do_nothing_summary, "val": do_nothing_summary},
+        "mean_kl_raw": {"train": do_nothing_summary, "val": do_nothing_summary},
         "argmax_acc": {"train": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")},
                        "val": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")}},
+        "neutral_tv": {"train": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")},
+                       "val": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")}},
+        "mean_vn_entropy": {"train": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")},
+                            "val": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")}},
+        "mean_shannon_entropy": {"train": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")},
+                                 "val": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")}},
+        "mean_norm_shannon_entropy": {"train": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")},
+                                      "val": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")}},
+        "mean_purity": {"train": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")},
+                        "val": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")}},
+        "mean_coherence_l1": {"train": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")},
+                              "val": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")}},
+        "mean_strength": {"train": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")},
+                          "val": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")}},
+        "mean_born": {"train": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")},
+                      "val": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")}},
         "order_gap": {"train": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")},
                       "val": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")}},
         "order_leak": {"train": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")},
                        "val": {"mean": float("nan"), "std": float("nan"), "ci_lower": float("nan"), "ci_upper": float("nan")}},
     }
 
-    print(f"Do-nothing KL: {do_nothing_summary['mean']:.4f} ± {do_nothing_summary['std']:.4f}")
+    print(f"Do-nothing KL (floored): {do_nothing_summary['mean']:.4f} ± {do_nothing_summary['std']:.4f}")
 
     # Paired comparison: quantum - commutative per fold on val
     print("\n--- Paired comparison (quantum - commutative) ---")
     paired = {}
-    for metric in ["final_kl", "argmax_acc", "order_gap"]:
+    for metric in ["final_kl_floored", "final_kl_raw", "argmax_acc", "order_gap", "mean_vn_entropy", "mean_shannon_entropy", "mean_purity", "mean_coherence_l1"]:
         quantum_vals = all_results["quantum"][metric]["val"]
         commutative_vals = all_results["commutative"][metric]["val"]
         if len(quantum_vals) == len(commutative_vals) and len(quantum_vals) > 0:
@@ -477,19 +544,35 @@ def run_experiment(config: ExperimentConfig) -> dict[str, Any]:
 
 def print_results_table(summary: dict[str, Any]):
     """Print a formatted results table to console."""
-    print("\n" + "=" * 120)
+    print("\n" + "=" * 160)
     print("EXPERIMENT RESULTS (mean +/- std, 95% bootstrap CI)")
-    print("=" * 120)
+    print("=" * 160)
 
-    metrics_order = ["final_kl", "argmax_acc", "order_gap", "order_leak"]
-    metric_names = ["Final KL (lower better)", "Argmax Acc (higher better)", "Order Gap (higher better)", "Order Leak (lower better)"]
+    metrics_order = [
+        "final_kl_floored", "final_kl_raw", "mean_kl_floored", "mean_kl_raw",
+        "argmax_acc", "neutral_tv",
+        "mean_vn_entropy", "mean_shannon_entropy", "mean_norm_shannon_entropy",
+        "mean_purity", "mean_coherence_l1",
+        "mean_strength", "mean_born",
+        "order_gap", "order_leak",
+    ]
+    metric_names = [
+        "Final KL Floored (lower better)", "Final KL Raw (lower better)",
+        "Mean KL Floored (lower better)", "Mean KL Raw (lower better)",
+        "Argmax Acc (higher better)", "Neutral TV (lower better)",
+        "Mean VN Entropy (higher better)", "Mean Shannon Entropy (higher better)",
+        "Mean Norm Shannon Entropy (higher better)", "Mean Purity (lower better)",
+        "Mean Coherence L1 (lower better)",
+        "Mean Strength", "Mean Born",
+        "Order Gap (higher better)", "Order Leak (lower better)",
+    ]
 
     # Header
     header = f"{'Variant':<25}"
     for mn in metric_names:
-        header += f"  {mn:>32}"
+        header += f"  {mn:>38}"
     print(header)
-    print("-" * 120)
+    print("-" * 160)
 
     for variant_name in ["quantum", "commutative", "ablation_low_strength", "ablation_no_coherence", "do_nothing"]:
         if variant_name not in summary:
@@ -498,12 +581,12 @@ def print_results_table(summary: dict[str, Any]):
         for metric_name in metrics_order:
             m = summary[variant_name][metric_name]["val"]
             if np.isnan(m["mean"]):
-                row += f"  {'N/A':>32}"
+                row += f"  {'N/A':>38}"
             else:
                 row += f"  {m['mean']:.4f} +/- {m['std']:.4f} [{m['ci_lower']:.4f}, {m['ci_upper']:.4f}]"
         print(row)
 
-    print("=" * 120)
+    print("=" * 160)
 
 
 def save_json_results(results: dict[str, Any], out_dir: Path):
@@ -540,10 +623,38 @@ def save_markdown_results(results: dict[str, Any], out_dir: Path):
 
         # Summary table - VAL (held-out)
         f.write("## Summary: Held-Out (Validation) Metrics\n\n")
-        f.write("| Variant | Final KL (lower better) | Argmax Acc (higher better) | Order Gap (higher better) | Order Leak (lower better) |\n")
-        f.write("|---------|--------------------------|----------------------------|---------------------------|---------------------------|\n")
 
-        metrics_order = ["final_kl", "argmax_acc", "order_gap", "order_leak"]
+        metrics_order = [
+            "final_kl_floored", "final_kl_raw", "mean_kl_floored", "mean_kl_raw",
+            "argmax_acc", "neutral_tv",
+            "mean_vn_entropy", "mean_shannon_entropy", "mean_norm_shannon_entropy",
+            "mean_purity", "mean_coherence_l1",
+            "mean_strength", "mean_born",
+            "order_gap", "order_leak",
+        ]
+        metric_headers = [
+            "Final KL Floored (lower better)", "Final KL Raw (lower better)",
+            "Mean KL Floored (lower better)", "Mean KL Raw (lower better)",
+            "Argmax Acc (higher better)", "Neutral TV (lower better)",
+            "Mean VN Entropy (higher better)", "Mean Shannon Entropy (higher better)",
+            "Mean Norm Shannon Entropy (higher better)", "Mean Purity (lower better)",
+            "Mean Coherence L1 (lower better)",
+            "Mean Strength", "Mean Born",
+            "Order Gap (higher better)", "Order Leak (lower better)",
+        ]
+
+        # Write header row
+        f.write("| Variant ")
+        for h in metric_headers:
+            f.write(f"| {h} ")
+        f.write("|\n")
+
+        # Write separator
+        f.write("|---------")
+        for _ in metric_headers:
+            f.write("|----------------------------")
+        f.write("|\n")
+
         for variant_name in ["quantum", "commutative", "ablation_low_strength", "ablation_no_coherence", "do_nothing"]:
             if variant_name not in results["summary"]:
                 continue
@@ -561,8 +672,14 @@ def save_markdown_results(results: dict[str, Any], out_dir: Path):
 
         # Summary table - TRAIN
         f.write("## Summary: Training Metrics (for overfitting check)\n\n")
-        f.write("| Variant | Final KL (lower better) | Argmax Acc (higher better) | Order Gap (higher better) | Order Leak (lower better) |\n")
-        f.write("|---------|--------------------------|----------------------------|---------------------------|---------------------------|\n")
+        f.write("| Variant ")
+        for h in metric_headers:
+            f.write(f"| {h} ")
+        f.write("|\n")
+        f.write("|---------")
+        for _ in metric_headers:
+            f.write("|----------------------------")
+        f.write("|\n")
 
         for variant_name in ["quantum", "commutative", "ablation_low_strength", "ablation_no_coherence", "do_nothing"]:
             if variant_name not in results["summary"]:
@@ -584,7 +701,8 @@ def save_markdown_results(results: dict[str, Any], out_dir: Path):
         f.write("| Metric | Mean Diff | Std Diff | 95% CI Lower | 95% CI Upper | Per-Fold Diffs |\n")
         f.write("|--------|-----------|----------|--------------|--------------|----------------|\n")
 
-        for metric in ["final_kl", "argmax_acc", "order_gap"]:
+        paired_metrics = ["final_kl_floored", "final_kl_raw", "argmax_acc", "order_gap", "mean_vn_entropy", "mean_shannon_entropy", "mean_purity", "mean_coherence_l1"]
+        for metric in paired_metrics:
             if metric in results.get("paired_comparison", {}):
                 pc = results["paired_comparison"][metric]
                 diffs_str = ", ".join(f"{d:.4f}" for d in pc["per_fold_diff"])
@@ -620,13 +738,13 @@ def save_plots(results: dict[str, Any], out_dir: Path):
     variants = ["quantum", "commutative", "ablation_low_strength", "ablation_no_coherence"]
     colors = ["#2E86AB", "#A23B72", "#F18F01", "#C73E1D"]
 
-    # Plot 1: Final KL (val)
+    # Plot 1: Final KL (val) - floored
     fig, ax = plt.subplots(figsize=(8, 5))
     x = np.arange(len(variants))
-    means = [results["summary"][v]["final_kl"]["val"]["mean"] for v in variants]
-    stds = [results["summary"][v]["final_kl"]["val"]["std"] for v in variants]
-    cis_lower = [results["summary"][v]["final_kl"]["val"]["ci_lower"] for v in variants]
-    cis_upper = [results["summary"][v]["final_kl"]["val"]["ci_upper"] for v in variants]
+    means = [results["summary"][v]["final_kl_floored"]["val"]["mean"] for v in variants]
+    stds = [results["summary"][v]["final_kl_floored"]["val"]["std"] for v in variants]
+    cis_lower = [results["summary"][v]["final_kl_floored"]["val"]["ci_lower"] for v in variants]
+    cis_upper = [results["summary"][v]["final_kl_floored"]["val"]["ci_upper"] for v in variants]
 
     bars = ax.bar(x, means, yerr=stds, capsize=5, color=colors, edgecolor="black", linewidth=0.5,
                   label="Mean ± Std")
@@ -635,7 +753,7 @@ def save_plots(results: dict[str, Any], out_dir: Path):
 
     ax.set_xticks(x)
     ax.set_xticklabels(variants, rotation=15, ha="right")
-    ax.set_ylabel("Final KL Divergence")
+    ax.set_ylabel("Final KL Divergence (floored)")
     ax.set_title("Final KL on Held-Out Questions (Lower is Better)")
     ax.legend()
     ax.grid(axis="y", alpha=0.3)
@@ -666,18 +784,18 @@ def save_plots(results: dict[str, Any], out_dir: Path):
     # Plot 3: Combined - KL and Order Gap side by side
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
 
-    # KL
-    means_kl = [results["summary"][v]["final_kl"]["val"]["mean"] for v in variants]
-    stds_kl = [results["summary"][v]["final_kl"]["val"]["std"] for v in variants]
-    cis_lower_kl = [results["summary"][v]["final_kl"]["val"]["ci_lower"] for v in variants]
-    cis_upper_kl = [results["summary"][v]["final_kl"]["val"]["ci_upper"] for v in variants]
+    # KL (floored)
+    means_kl = [results["summary"][v]["final_kl_floored"]["val"]["mean"] for v in variants]
+    stds_kl = [results["summary"][v]["final_kl_floored"]["val"]["std"] for v in variants]
+    cis_lower_kl = [results["summary"][v]["final_kl_floored"]["val"]["ci_lower"] for v in variants]
+    cis_upper_kl = [results["summary"][v]["final_kl_floored"]["val"]["ci_upper"] for v in variants]
 
     ax1.bar(x, means_kl, yerr=stds_kl, capsize=5, color=colors, edgecolor="black", linewidth=0.5)
     ax1.errorbar(x, means_kl, yerr=[np.array(means_kl) - np.array(cis_lower_kl), np.array(cis_upper_kl) - np.array(means_kl)],
                  fmt="none", color="black", capsize=3, linewidth=1)
     ax1.set_xticks(x)
     ax1.set_xticklabels(variants, rotation=15, ha="right")
-    ax1.set_ylabel("Final KL")
+    ax1.set_ylabel("Final KL (floored)")
     ax1.set_title("Final KL (Lower is Better)")
     ax1.grid(axis="y", alpha=0.3)
 

@@ -15,6 +15,8 @@ def good_row():
         "qid": "q1", "question": "What is peace?",
         "stances": ["absence of conflict", "inner stillness", "justice"],
         "prior": [0.3, 0.3, 0.4],
+        "pattern": "framing_first_last",
+        "source": "hand",
         "arguments": [
             {"id": "a0", "text": "Peace needs no war.", "kind": "support", "target_stance": 0, "strength": 0.6},
             {"id": "a1", "text": "A silent mind is peaceful.", "kind": "oppose", "target_stance": 0, "strength": 0.5},
@@ -80,3 +82,42 @@ def test_negative_pair_index_rejected():
 def test_identical_order_with_should_differ_rejected():
     row = good_row(); row["sequences"][1]["order"] = row["sequences"][0]["order"][:]
     assert "identical order" in errors_of(row)
+
+
+def test_missing_pattern_rejected():
+    row = good_row(); del row["pattern"]
+    assert "Missing required field: pattern" in errors_of(row)
+
+
+def test_missing_source_rejected():
+    row = good_row(); del row["source"]
+    assert "Missing required field: source" in errors_of(row)
+
+
+def test_invalid_pattern_rejected():
+    row = good_row(); row["pattern"] = "invalid_pattern"
+    assert "Invalid pattern" in errors_of(row)
+
+
+def test_invalid_source_rejected():
+    row = good_row(); row["source"] = "invalid_source"
+    assert "Invalid source" in errors_of(row)
+
+
+def test_seq_a_equals_seq_b_rejected():
+    row = good_row(); row["order_pairs"][0]["seq_a"] = 0; row["order_pairs"][0]["seq_b"] = 0
+    assert "seq_a and seq_b must be different" in errors_of(row)
+
+
+def test_commuting_opposed_requires_no_differ():
+    row = good_row(); row["pattern"] = "commuting_opposed"
+    # For commuting_opposed, make final targets identical (TV=0)
+    row["sequences"][1]["final_target"] = row["sequences"][0]["final_target"][:]
+    row["sequences"][1]["target_probs"][-1] = row["sequences"][0]["target_probs"][-1][:]
+    # Should work with should_differ=False
+    row["order_pairs"][0]["should_differ"] = False
+    row["order_pairs"][0]["min_tv_gap"] = 0.0
+    assert validate_row(row).valid
+    # Should fail with should_differ=True
+    row["order_pairs"][0]["should_differ"] = True
+    assert "commuting_opposed" in errors_of(row)

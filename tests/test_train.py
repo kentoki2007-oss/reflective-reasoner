@@ -611,8 +611,12 @@ def test_evaluate_runs():
         metrics = evaluate(encoder, val_loader, config)
 
         expected_keys = [
-            "val_mean_kl", "val_final_kl", "val_argmax_acc",
-            "val_neutral_tv", "val_mean_entropy",
+            "val_mean_kl_floored", "val_mean_kl_raw",
+            "val_final_kl_floored", "val_final_kl_raw",
+            "val_argmax_acc",
+            "val_neutral_tv", "val_mean_vn_entropy",
+            "val_mean_shannon_entropy", "val_mean_norm_shannon_entropy",
+            "val_mean_purity", "val_mean_coherence_l1",
             "val_mean_strength", "val_mean_born"
         ]
         for key in expected_keys:
