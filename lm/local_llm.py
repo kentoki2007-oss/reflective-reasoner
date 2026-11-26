@@ -8,6 +8,7 @@ with proper chat template handling, logprobs extraction, and token budget manage
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import time
@@ -16,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
+import numpy as np
 import torch
 
 logger = logging.getLogger(__name__)
@@ -34,7 +36,7 @@ class GenerationConfig:
 
     def __post_init__(self):
         if self.stop_strings is None:
-            self.stop_strings = ["</s>", "<|endoftext|>", "<|im_end|>"]
+            self.stop_strings = ["\nUser:", "\nAssistant:", "<|endoftext|>", "USER:", "ASSISTANT:"]
 
 
 class LocalLM(ABC):
@@ -55,6 +57,31 @@ class LocalLM(ABC):
         """Generate response from chat messages."""
         pass
 
+    def score_stances(self, context: str, stance_labels: list[str]) -> list[float]:
+        """
+        Score stance labels given a context.
+
+        Returns softmax over (summed label log-probs under context) minus
+        (same labels' log-probs under a neutral context).
+        """
+        # Get logprobs under the given context
+        context_logprobs = self.logprobs(context, stance_labels)
+
+        # Get logprobs under a neutral context (empty or generic)
+        neutral_context = ""
+        neutral_logprobs = self.logprobs(neutral_context, stance_labels)
+
+        # Difference: how much the context shifts probability toward each label
+        diffs = [c - n for c, n in zip(context_logprobs, neutral_logprobs)]
+
+        # Softmax over differences
+        diffs_arr = np.array(diffs, dtype=np.float32)
+        diffs_arr = diffs_arr - diffs_arr.max()  # Numerical stability
+        exp_diffs = np.exp(diffs_arr)
+        probs = exp_diffs / exp_diffs.sum()
+
+        return probs.tolist()
+
 
 class TransformersLM(LocalLM):
     """Local LLM using Hugging Face transformers."""
@@ -63,9 +90,10 @@ class TransformersLM(LocalLM):
         self,
         model_name: str = "Qwen/Qwen2.5-1.5B-Instruct",
         device: str = "cpu",
-        dtype: torch.dtype = torch.float16,
+        dtype: torch.dtype = torch.float32,
         load_in_4bit: bool = False,
         load_in_8bit: bool = False,
+        trust_remote_code: bool = False,
     ):
         """
         Initialize the transformers model.
@@ -73,9 +101,10 @@ class TransformersLM(LocalLM):
         Args:
             model_name: HF model identifier or local path
             device: "cpu", "cuda", or "auto"
-            dtype: Model dtype (float16, bfloat16, float32)
+            dtype: Model dtype (float32, bfloat16, float16). Default float32 on CPU.
             load_in_4bit: Use 4-bit quantization (requires bitsandbytes)
             load_in_8bit: Use 8-bit quantization (requires bitsandbytes)
+            trust_remote_code: Trust remote code from model repo (default False)
         """
         self.model_name = model_name
         self.device = torch.device(device if device != "auto" else ("cuda" if torch.cuda.is_available() else "cpu"))
@@ -88,7 +117,7 @@ class TransformersLM(LocalLM):
         # Load tokenizer
         self.tokenizer = AutoTokenizer.from_pretrained(
             model_name,
-            trust_remote_code=True,
+            trust_remote_code=trust_remote_code,
             padding_side="left",
         )
         if self.tokenizer.pad_token is None:
@@ -99,7 +128,7 @@ class TransformersLM(LocalLM):
             "torch_dtype": dtype,
             "device_map": self.device if self.device.type == "cuda" else None,
             "low_cpu_mem_usage": True,
-            "trust_remote_code": True,
+            "trust_remote_code": trust_remote_code,
         }
 
         if load_in_4bit:
@@ -158,20 +187,12 @@ class TransformersLM(LocalLM):
             parts.append("Assistant:")
             return "\n\n".join(parts)
 
-    def generate(self, prompt: str, config: Optional[GenerationConfig] = None) -> str:
-        """Generate text from a prompt string."""
+    def _generate_text(self, prompt: str, config: Optional[GenerationConfig] = None) -> str:
+        """Core generation logic used by both generate() and chat()."""
         if config is None:
             config = GenerationConfig()
 
-        # If prompt looks like it might be a chat, wrap it
-        if "\n\nUser:" in prompt or "\n\nAssistant:" in prompt:
-            # Assume it's already formatted
-            full_prompt = prompt
-        else:
-            # Wrap as single user turn
-            full_prompt = self._build_prompt([{"role": "user", "content": prompt}])
-
-        inputs = self.tokenizer(full_prompt, return_tensors="pt", padding=True)
+        inputs = self.tokenizer(prompt, return_tensors="pt", padding=True)
         inputs = {k: v.to(self.device) for k, v in inputs.items()}
 
         gen_config = {
@@ -200,70 +221,84 @@ class TransformersLM(LocalLM):
 
         return response.strip()
 
+    def generate(self, prompt: str, config: Optional[GenerationConfig] = None) -> str:
+        """Generate text from a prompt string."""
+        # If prompt looks like it might be a chat, wrap it
+        if "\n\nUser:" in prompt or "\n\nAssistant:" in prompt or "System:" in prompt:
+            # Assume it's already formatted
+            full_prompt = prompt
+        else:
+            # Wrap as single user turn
+            full_prompt = self._build_prompt([{"role": "user", "content": prompt}])
+
+        return self._generate_text(full_prompt, config)
+
     def chat(self, messages: list[dict[str, str]], config: Optional[GenerationConfig] = None) -> str:
-        """Generate response from chat messages."""
+        """Generate response from chat messages. Applies chat template exactly once."""
         prompt = self._build_prompt(messages)
-        return self.generate(prompt, config)
+        return self._generate_text(prompt, config)
 
     def logprobs(self, text: str, stance_labels: list[str]) -> list[float]:
         """
         Get log-probabilities for each stance label.
 
         This computes P(label | text) by feeding the text + label and extracting
-        the log-prob of the label tokens.
+        the log-prob of the label tokens using shifted logits and joint tokenization.
         """
-        # For each label, compute log-prob of the label given the text
         logprobs = []
 
+        # Tokenize the context once
+        context_tokens = self.tokenizer(text, add_special_tokens=False).input_ids
+        context_len = len(context_tokens)
+
         for label in stance_labels:
-            # Build input: text + label
-            input_text = f"{text} {label}"
-            inputs = self.tokenizer(input_text, return_tensors="pt")
+            # Joint tokenization of context + label
+            label_text = f" {label}"  # Add space for natural continuation
+            full_text = text + label_text
+            full_tokens = self.tokenizer(full_text, add_special_tokens=False).input_ids
+
+            # Label span is the difference
+            label_token_ids = full_tokens[context_len:]
+            if not label_token_ids:
+                logprobs.append(-10.0)
+                continue
+
+            # Get logits for the full sequence
+            inputs = self.tokenizer(full_text, return_tensors="pt")
             inputs = {k: v.to(self.device) for k, v in inputs.items()}
 
             with torch.no_grad():
                 outputs = self.model(**inputs)
                 logits = outputs.logits[0]  # (seq_len, vocab)
 
-            # Get log-probs for the label tokens
-            label_tokens = self.tokenizer(label, add_special_tokens=False).input_ids
-            if not label_tokens:
-                logprobs.append(-10.0)
-                continue
-
-            # Log-prob of the label sequence (last len(label_tokens) positions)
-            # We want the log-prob of generating the label after the text
-            text_tokens = self.tokenizer(text, add_special_tokens=False).input_ids
-            text_len = len(text_tokens)
-
-            if text_len >= logits.shape[0]:
-                logprobs.append(-10.0)
-                continue
-
-            # Sum log-probs for label tokens
+            # Use shifted logits: logits at position i predict token at i+1
+            # We want log-probs of label tokens given previous tokens
             label_logprob = 0.0
-            for i, tok_id in enumerate(label_tokens):
-                pos = text_len + i
-                if pos < logits.shape[0]:
-                    logprob = torch.log_softmax(logits[pos], dim=-1)[tok_id].item()
-                    label_logprob += logprob
-                else:
-                    label_logprob = -10.0
+            valid = True
+            for i, tok_id in enumerate(label_token_ids):
+                pos = context_len + i - 1  # Shifted: predict token at pos+1 using logits at pos
+                if pos < 0 or pos >= logits.shape[0]:
+                    valid = False
                     break
+                logprob = torch.log_softmax(logits[pos], dim=-1)[tok_id].item()
+                label_logprob += logprob
 
-            logprobs.append(label_logprob / max(1, len(label_tokens)))  # Average per token
+            if not valid:
+                logprobs.append(-10.0)
+            else:
+                logprobs.append(label_logprob / max(1, len(label_token_ids)))  # Average per token
 
         return logprobs
 
 
 class LlamaCppLM(LocalLM):
-    """Local LLM using llama.cpp (best for CPU inference)."""
+    """Local LLM using llama.cpp (best for CPU inference). EXPERIMENTAL."""
 
     def __init__(
         self,
         model_path: str,
         n_ctx: int = 4096,
-        n_threads: int = 16,
+        n_threads: int = 4,
         n_gpu_layers: int = 0,
         verbose: bool = False,
     ):
@@ -273,7 +308,7 @@ class LlamaCppLM(LocalLM):
         Args:
             model_path: Path to .gguf model file
             n_ctx: Context window size
-            n_threads: Number of CPU threads
+            n_threads: Number of CPU threads (default 4)
             n_gpu_layers: Number of layers to offload to GPU (0 = CPU only)
             verbose: Print llama.cpp logs
         """
@@ -282,7 +317,7 @@ class LlamaCppLM(LocalLM):
         except ImportError:
             raise ImportError("llama-cpp-python not installed. Run: pip install llama-cpp-python")
 
-        logger.info(f"Loading {model_path} with llama.cpp (n_ctx={n_ctx}, n_threads={n_threads})")
+        logger.info(f"Loading {model_path} with llama.cpp (n_ctx={n_ctx}, n_threads={n_threads}) [EXPERIMENTAL]")
 
         self.model = Llama(
             model_path=model_path,
@@ -295,8 +330,8 @@ class LlamaCppLM(LocalLM):
         )
         logger.info("llama.cpp model loaded successfully")
 
-    def generate(self, prompt: str, config: Optional[GenerationConfig] = None) -> str:
-        """Generate text from a prompt."""
+    def _generate_text(self, prompt: str, config: Optional[GenerationConfig] = None) -> str:
+        """Core generation logic."""
         if config is None:
             config = GenerationConfig()
 
@@ -318,17 +353,24 @@ class LlamaCppLM(LocalLM):
                 break
         return text.strip()
 
+    def generate(self, prompt: str, config: Optional[GenerationConfig] = None) -> str:
+        """Generate text from a prompt."""
+        return self._generate_text(prompt, config)
+
     def chat(self, messages: list[dict[str, str]], config: Optional[GenerationConfig] = None) -> str:
         """Generate response from chat messages using llama.cpp chat format."""
         # llama.cpp handles chat formatting internally
+        if config is None:
+            config = GenerationConfig()
+
         output = self.model.create_chat_completion(
             messages=messages,
-            max_tokens=config.max_new_tokens if config else 256,
-            temperature=config.temperature if config and config.do_sample else 0.7,
+            max_tokens=config.max_new_tokens,
+            temperature=config.temperature if config.do_sample else 0.7,
             top_p=config.top_p if config else 0.9,
             top_k=config.top_k if config else 50,
             repeat_penalty=config.repetition_penalty if config else 1.1,
-            stop=config.stop_strings if config else ["</s>", "<|endoftext|>"],
+            stop=config.stop_strings if config else ["\nUser:", "\nAssistant:", "<|endoftext|>"],
         )
         return output["choices"][0]["message"]["content"].strip()
 
@@ -350,7 +392,6 @@ class LlamaCppLM(LocalLM):
             )
 
             # Extract logprobs for the label portion
-            # This is approximate - llama.cpp returns logprobs for all tokens
             tokens_logprobs = output["choices"][0].get("logprobs", {}).get("token_logprobs", [])
             if not tokens_logprobs:
                 logprobs.append(-10.0)
@@ -411,32 +452,41 @@ class FakeLM(LocalLM):
         self.responses = responses or {}
         self.seed = seed
         self.call_count = 0
+        # Use hashlib for deterministic hashing across processes
+
+    def _deterministic_hash(self, text: str) -> int:
+        """Deterministic hash using hashlib (consistent across processes)."""
+        return int(hashlib.sha256(text.encode()).hexdigest(), 16) % (2**32)
+
+    def _make_rng(self, seed: int) -> np.random.Generator:
+        """Create a new deterministic RNG with the given seed."""
+        return np.random.default_rng(seed)
 
     def generate(self, prompt: str, config: Optional[GenerationConfig] = None) -> str:
         self.call_count += 1
-        key = str(hash(prompt) % 1000)
+        key = str(self._deterministic_hash(prompt) % 1000)
         if key in self.responses:
             return self.responses[key]
 
-        import random
-        random.seed(self.seed + self.call_count)
+        # Use numpy RNG for deterministic random - create new RNG each call with derived seed
+        rng = self._make_rng(self.seed + self.call_count)
         templates = [
             "I understand the argument. It makes me lean more toward stance {}.",
             "That's a good point. My confidence in stance {} increases.",
             "Interesting perspective. I'm now more uncertain but still favor stance {}.",
         ]
-        stance = random.randint(0, 2)
-        return random.choice(templates).format(stance)
+        stance = int(rng.integers(0, 3))
+        return rng.choice(templates).format(stance)
 
     def chat(self, messages: list[dict[str, str]], config: Optional[GenerationConfig] = None) -> str:
         prompt = "\n".join(f"{m['role']}: {m['content']}" for m in messages)
         return self.generate(prompt, config)
 
     def logprobs(self, text: str, stance_labels: list[str]) -> list[float]:
-        import random
-        import numpy as np
-        random.seed(self.seed + hash(text))
-        probs = np.random.dirichlet([1.0] * len(stance_labels))
+        # Deterministic logprobs using hashlib + numpy RNG
+        seed = self.seed + self._deterministic_hash(text)
+        rng = self._make_rng(seed)
+        probs = rng.dirichlet([1.0] * len(stance_labels))
         return np.log(probs).tolist()
 
 
@@ -454,6 +504,18 @@ if __name__ == "__main__":
     print(f"Generate: {resp}")
     logprobs = fake.logprobs("Test text", ["A", "B", "C"])
     print(f"Logprobs: {logprobs}")
+
+    # Test deterministic across processes
+    fake2 = FakeLM(seed=42)
+    resp2 = fake2.generate("Test prompt")
+    print(f"Generate (2nd instance): {resp2}")
+    assert resp == resp2, "FakeLM not deterministic across instances!"
+    print("Deterministic check: PASSED")
+
+    # Test score_stances
+    scores = fake.score_stances("Some context about philosophy", ["compatibilism", "libertarianism", "hard determinism"])
+    print(f"Score stances: {scores}")
+    assert abs(sum(scores) - 1.0) < 1e-6, "Scores should sum to 1"
 
     # Test with real model if available
     if len(sys.argv) > 1 and sys.argv[1] == "--real":

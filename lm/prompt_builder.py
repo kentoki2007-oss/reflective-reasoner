@@ -15,6 +15,11 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
+import torch
+
+from belief.state import stance_probs, BeliefState
+from belief._tensor_utils import normalized_shannon_entropy
+
 
 # -----------------------------------------------------------------------------
 # Entropy bins for natural language uncertainty descriptions
@@ -60,63 +65,100 @@ def describe_belief(state: Any, style: str = "natural") -> str:
     Describe a belief state in natural language or debug format.
 
     Args:
-        state: BeliefState object with stance_probs, history, etc.
+        state: BeliefState object or compatible object with:
+            - rho: density matrix (for stance_probs)
+            - question: optional question string
+            - stances: optional list of stance texts
+            - collapsed: optional bool
+            - collapsed_index: optional int
+            - history: optional list of event dicts
+            - stance_probs(): optional method returning probabilities
         style: "natural" for human-readable, "debug" for technical details
 
     Returns:
         Description string
     """
-    # Get stance probabilities
-    probs = state.stance_probs()
-    if probs is None or len(probs) == 0:
+    # Get stance probabilities - try state.stance_probs() method first, then fallback to belief.state.stance_probs(state.rho)
+    if hasattr(state, 'stance_probs') and callable(state.stance_probs):
+        probs_tensor = state.stance_probs()
+    elif hasattr(state, 'rho'):
+        probs_tensor = stance_probs(state.rho)
+    else:
+        return "No stance probabilities available."
+
+    probs = probs_tensor.tolist() if hasattr(probs_tensor, 'tolist') else list(probs_tensor)
+    if not probs:
         return "No stance probabilities available."
 
     # Find lead stance
-    lead_idx = int(probs.argmax())
+    lead_idx = int(max(range(len(probs)), key=lambda i: probs[i]))
     lead_prob = float(probs[lead_idx])
 
     # Calculate normalized Shannon entropy
-    # Avoid log(0) by adding small epsilon
     eps = 1e-10
-    probs_clipped = probs + eps
-    probs_clipped = probs_clipped / probs_clipped.sum()
-    shannon = -float((probs_clipped * probs_clipped.log()).sum())
+    probs_clipped = [p + eps for p in probs]
+    total = sum(probs_clipped)
+    probs_clipped = [p / total for p in probs_clipped]
+    shannon = -sum(p * math.log(p) for p in probs_clipped)
     max_entropy = math.log(len(probs))
     norm_shannon = shannon / max_entropy if max_entropy > 0 else 0.0
 
     # Get entropy bin
     bin_ = _entropy_to_bin(norm_shannon)
 
-    # Check history for collapse/reopen events
-    history = getattr(state, 'history', None)
-    collapsed = False
+    # Check history for collapse/reopen events (latest non-update event wins)
+    collapsed = getattr(state, 'collapsed', False)
     reopened = False
-    if history and len(history) > 0:
-        last_event = history[-1]
-        if isinstance(last_event, dict):
-            collapsed = last_event.get('event') == 'collapse'
-            reopened = last_event.get('event') == 'reopen'
+    history = getattr(state, 'history', None)
+    if history:
+        for event in reversed(history):
+            event_type = event.get("type")
+            if event_type == "collapse":
+                collapsed = True
+                reopened = False
+                break
+            elif event_type == "reopened":
+                collapsed = False
+                reopened = True
+                break
+            elif event_type == "update":
+                continue
 
     if style == "natural":
         parts = []
 
+        # Question (if available)
+        question = getattr(state, 'question', None)
+        if question:
+            parts.append(f"Question: {question}")
+
+        # All stances with rounded percentages (if available)
+        stances = getattr(state, 'stances', None)
+        if stances:
+            stance_parts = []
+            for i, (stance_text, prob) in enumerate(zip(stances, probs)):
+                pct = _round_to_5pct(prob)
+                stance_parts.append(f"  {i+1}. {stance_text} ({pct}%)")
+            parts.append("Stances:\n" + "\n".join(stance_parts))
+
         # Lead stance with rounded probability
         lead_pct = _round_to_5pct(lead_prob)
-        parts.append(f"Leaning toward stance {lead_idx} ({lead_pct}%)")
+        lead_stance_text = stances[lead_idx] if stances and lead_idx < len(stances) else f"stance {lead_idx}"
+        parts.append(f"Currently leaning toward: \"{lead_stance_text}\" ({lead_pct}%)")
 
         # Uncertainty wording from entropy bin
-        parts.append(f"{bin_.label}")
+        parts.append(f"Overall: {bin_.label}.")
 
-        # Collapsed/reopened wording
+        # Collapsed/reopened wording (plain language, no physics jargon)
         if collapsed:
-            parts.append("(collapsed)")
+            parts.append("I've committed to this position.")
         elif reopened:
-            parts.append("(reopened after collapse)")
+            parts.append("I'm reconsidering my position.")
 
-        return ". ".join(parts) + "."
+        return "\n".join(parts)
 
     else:  # debug style
-        stance_str = ", ".join(f"stance {i}: {_round_to_5pct(float(p))}%" for i, p in enumerate(probs))
+        stance_str = ", ".join(f"stance {i}: {_round_to_5pct(p)}%" for i, p in enumerate(probs))
         lines = [
             f"Stances: [{stance_str}]",
             f"Lead: stance {lead_idx} ({lead_prob:.4f})",
@@ -127,7 +169,6 @@ def describe_belief(state: Any, style: str = "natural") -> str:
             lines.append("Status: COLLAPSED")
         elif reopened:
             lines.append("Status: REOPENED")
-        # Always show history length
         hist_len = len(history) if history else 0
         lines.append(f"History length: {hist_len}")
         return "\n".join(lines)
@@ -159,7 +200,7 @@ class SystemPromptConfig:
 
 
 def build_system_prompt(
-    state: Any,
+    state: BeliefState,
     journal_ctx: str | None = None,
     persona: str | None = None,
     rules: str | None = None,
@@ -186,9 +227,9 @@ def build_system_prompt(
 
     parts = [effective_persona]
 
-    # Add current belief state
+    # Add current belief state (includes question and all stances)
     belief_desc = describe_belief(state, style="natural")
-    parts.append(f"\nCurrent belief: {belief_desc}")
+    parts.append(f"\nCurrent belief:\n{belief_desc}")
 
     # Add journal context if available and enabled
     if config.include_journal and journal_ctx:
@@ -210,27 +251,49 @@ class Message:
     content: str
 
 
+def _get_role(msg: Message | dict) -> str:
+    """Extract role from Message object or dict."""
+    if isinstance(msg, Message):
+        return msg.role
+    return msg["role"]
+
+
+def _get_content(msg: Message | dict) -> str:
+    """Extract content from Message object or dict."""
+    if isinstance(msg, Message):
+        return msg.content
+    return msg["content"]
+
+
+def _to_dict(msg: Message | dict) -> dict:
+    """Convert Message object or dict to dict."""
+    if isinstance(msg, Message):
+        return {"role": msg.role, "content": msg.content}
+    return msg
+
+
 def build_messages(
     system_prompt: str,
-    history: list[Message],
+    history: list[Message | dict],
     new_user_content: str,
     max_tokens: int = 4000,
     token_estimate_fn: callable = None,
-) -> list[Message]:
+) -> list[dict]:
     """
     Build message list with token-budget trimming.
 
-    Never drops the system prompt. Trims oldest user/assistant pairs first.
+    Never drops the system prompt. Trims oldest user/assistant PAIRS first.
+    Returns list[dict] with 'role' and 'content' keys.
 
     Args:
         system_prompt: System prompt (always included)
-        history: Previous messages (excluding system)
+        history: Previous messages (excluding system) as Message objects or dicts
         new_user_content: New user message to append
         max_tokens: Maximum token budget
         token_estimate_fn: Function to estimate tokens from string (default: len/4)
 
     Returns:
-        List of messages including system prompt, trimmed history, and new user message
+        List of message dicts including system prompt, trimmed history, and new user message
     """
     if token_estimate_fn is None:
         token_estimate_fn = lambda s: len(s) // 4  # Rough estimate: 4 chars per token
@@ -240,27 +303,42 @@ def build_messages(
     new_user_tokens = token_estimate_fn(new_user_content)
 
     # Start with system + new user
-    messages = [
-        Message("system", system_prompt),
-        Message("user", new_user_content),
-    ]
     used_tokens = system_tokens + new_user_tokens
 
-    # Add history from most recent backwards
-    # We add in reverse order (newest first) then reverse at the end
+    # Find the longest suffix of history that fits in budget
+    # History is chronological: user, assistant, user, assistant...
+    # We want to keep the most recent messages, preferring complete pairs
     kept_history = []
-    for msg in reversed(history):
-        msg_tokens = token_estimate_fn(msg.content)
-        if used_tokens + msg_tokens <= max_tokens:
-            kept_history.insert(0, msg)  # Prepend to maintain order
-            used_tokens += msg_tokens
+    i = len(history) - 1
+    while i >= 0:
+        if i >= 1:
+            # Check if history[i-1] is user and history[i] is assistant (a pair)
+            if _get_role(history[i-1]) == "user" and _get_role(history[i]) == "assistant":
+                pair_tokens = token_estimate_fn(_get_content(history[i-1])) + token_estimate_fn(_get_content(history[i]))
+                if used_tokens + pair_tokens <= max_tokens:
+                    # Prepend the pair (maintains chronological order)
+                    kept_history.insert(0, _to_dict(history[i]))      # assistant
+                    kept_history.insert(0, _to_dict(history[i-1]))    # user
+                    used_tokens += pair_tokens
+                    i -= 2
+                    continue
+        # Single message (orphaned) - only keep if it's a user message (start of conversation)
+        # Or if we have no kept history yet (the very first message)
+        if _get_role(history[i]) == "user" or len(kept_history) == 0:
+            msg_tokens = token_estimate_fn(_get_content(history[i]))
+            if used_tokens + msg_tokens <= max_tokens:
+                kept_history.insert(0, _to_dict(history[i]))
+                used_tokens += msg_tokens
+            else:
+                break
         else:
             break
+        i -= 1
 
     # Reconstruct: system + kept_history + new_user
-    final_messages = [Message("system", system_prompt)]
+    final_messages = [{"role": "system", "content": system_prompt}]
     final_messages.extend(kept_history)
-    final_messages.append(Message("user", new_user_content))
+    final_messages.append({"role": "user", "content": new_user_content})
 
     return final_messages
 
@@ -321,9 +399,9 @@ def format_belief_update_note(
 
     # Collapse/reopen
     if collapsed:
-        lines.append("→ BELIEF COLLAPSED: Committed to this stance.")
+        lines.append("[COLLAPSED] Committed to this stance.")
     elif reopened:
-        lines.append("→ BELIEF REOPENED: New evidence prompted reconsideration.")
+        lines.append("[REOPENED] New evidence prompted reconsideration.")
 
     return "\n".join(lines)
 
@@ -342,37 +420,58 @@ def estimate_tokens(text: str) -> int:
 # -----------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    # Simple test with mock state
-    class MockState:
-        def __init__(self, probs, history=None):
-            self._probs = probs
-            self.history = history or []
+    # Test with real BeliefState
+    import torch
+    from belief.state import init_state, BeliefState
+    from belief.collapse import CollapseRule
 
-        def stance_probs(self):
-            import torch
-            return torch.tensor(self._probs)
+    # Create a real belief state
+    question = "Is free will compatible with determinism?"
+    stances = [
+        "Compatibilism: free will and determinism can coexist",
+        "Libertarianism: free will requires indeterminism",
+        "Hard determinism: free will is an illusion",
+    ]
 
-    # Test natural description
-    state1 = MockState([0.7, 0.2, 0.1])
-    print("=== Natural description (confident) ===")
+    # Near-uniform state
+    rho_uniform = init_state(3, prior=[0.34, 0.33, 0.33], coherence=0.1)
+    state1 = BeliefState(question=question, stances=stances, rho=rho_uniform)
+    print("=== Natural description (near-uniform) ===")
     print(describe_belief(state1, "natural"))
 
-    state2 = MockState([0.35, 0.35, 0.3], history=[{"event": "collapse"}])
-    print("\n=== Natural description (collapsed) ===")
+    # Leaning state
+    rho_leaning = init_state(3, prior=[0.65, 0.25, 0.10], coherence=0.2)
+    state2 = BeliefState(question=question, stances=stances, rho=rho_leaning)
+    print("\n=== Natural description (leaning) ===")
     print(describe_belief(state2, "natural"))
 
-    state3 = MockState([0.34, 0.33, 0.33], history=[{"event": "reopen"}])
-    print("\n=== Natural description (reopened) ===")
+    # Collapsed state (via CollapseRule on real BeliefState)
+    rho_collapse = init_state(3, prior=[0.7, 0.2, 0.1], coherence=0.1)
+    state3 = BeliefState(question=question, stances=stances, rho=rho_collapse)
+    rule = CollapseRule(trigger="conflict", threshold=0.5)
+    # Force collapse by setting collapsed directly and adding history
+    state3.collapsed = True
+    state3.collapsed_index = 0
+    state3.history.append({"type": "collapse", "index": 0, "stance": stances[0]})
+    print("\n=== Natural description (collapsed) ===")
     print(describe_belief(state3, "natural"))
 
-    state4 = MockState([0.4, 0.35, 0.25])
+    # Reopened state
+    rho_reopen = init_state(3, prior=[0.4, 0.35, 0.25], coherence=0.1)
+    state4 = BeliefState(question=question, stances=stances, rho=rho_reopen)
+    state4.collapsed = False
+    state4.collapsed_index = None
+    state4.history.append({"type": "reopened", "index": 0, "stance": stances[0]})
+    print("\n=== Natural description (reopened) ===")
+    print(describe_belief(state4, "natural"))
+
     print("\n=== Debug description ===")
-    print(describe_belief(state4, "debug"))
+    print(describe_belief(state2, "debug"))
 
     # Test system prompt
     print("\n=== System prompt ===")
     prompt = build_system_prompt(state1, journal_ctx="Previous session: debated existence of free will.")
-    print(prompt[:500] + "...")
+    print(prompt[:800] + "...")
 
     # Test message building
     print("\n=== Message building ===")
@@ -384,6 +483,8 @@ if __name__ == "__main__":
     ]
     messages = build_messages("System prompt", history, "New argument", max_tokens=100)
     print(f"Messages kept: {len(messages)} (system + {len(messages)-2} history + user)")
+    for m in messages:
+        print(f"  {m['role']}: {m['content'][:40]}...")
 
     # Test belief update note
     print("\n=== Belief update note ===")

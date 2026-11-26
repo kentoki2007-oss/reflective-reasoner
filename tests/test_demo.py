@@ -211,7 +211,7 @@ def test_load_preset():
     from demo.app import load_preset
 
     result = load_preset("existence")
-    assert len(result) == 7
+    assert len(result) == 5  # 5 setup fields: question, stances, prior, pattern, source
     assert "exist" in result[0].lower()
 
     result = load_preset("free_will")
@@ -221,7 +221,8 @@ def test_load_preset():
     assert "moral" in result[0].lower()
 
     result = load_preset("unknown")
-    assert "Unknown preset" in result[0]
+    # Returns 5 gr.update() objects for unknown preset
+    assert len(result) == 5
 
 
 if __name__ == "__main__":

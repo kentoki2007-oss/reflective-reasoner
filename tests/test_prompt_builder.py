@@ -20,16 +20,9 @@ from lm.prompt_builder import (
     _round_to_5pct,
 )
 
-
-class MockState:
-    """Mock BeliefState for testing."""
-    def __init__(self, probs, history=None):
-        self._probs = probs
-        self.history = history or []
-
-    def stance_probs(self):
-        import torch
-        return torch.tensor(self._probs, dtype=torch.float32)
+import torch
+from belief.state import init_state, BeliefState
+from belief.collapse import CollapseRule
 
 
 def test_round_to_5pct():
@@ -54,44 +47,139 @@ def test_entropy_bins():
     assert _entropy_to_bin(1.0).label == "very uncertain"
 
 
-def test_describe_belief_natural_confident():
-    """Test natural description for confident state."""
-    # With 3 stances, need ~95% for 'fairly confident' bin
-    state = MockState([0.95, 0.025, 0.025])
+def test_describe_belief_natural_near_uniform():
+    """Test natural description for near-uniform state (snapshot)."""
+    question = "Is free will compatible with determinism?"
+    stances = [
+        "Compatibilism: free will and determinism can coexist",
+        "Libertarianism: free will requires indeterminism",
+        "Hard determinism: free will is an illusion",
+    ]
+    rho = init_state(3, prior=[0.34, 0.33, 0.33], coherence=0.1)
+    state = BeliefState(question=question, stances=stances, rho=rho)
     desc = describe_belief(state, "natural")
-    assert "Leaning toward stance 0" in desc
-    assert "95%" in desc
-    assert "very certain" in desc or "fairly confident" in desc
-    assert "collapsed" not in desc
-    assert "reopened" not in desc
 
-
-def test_describe_belief_natural_uncertain():
-    """Test natural description for uncertain state."""
-    state = MockState([0.34, 0.33, 0.33])
-    desc = describe_belief(state, "natural")
-    assert "Leaning toward stance 0" in desc
-    assert "35%" in desc or "30%" in desc
+    # Check structure
+    assert "Question: Is free will compatible with determinism?" in desc
+    assert "Stances:" in desc
+    assert "Compatibilism" in desc
+    assert "Libertarianism" in desc
+    assert "Hard determinism" in desc
+    assert "35%" in desc or "30%" in desc  # rounded percentages
+    assert "Currently leaning toward:" in desc
+    assert "Overall:" in desc
     assert "uncertain" in desc or "very uncertain" in desc
+
+    # No physics jargon in natural mode
+    forbidden = ["superposition", "collapse", "density matrix", "measurement", "quantum", "born", "von neumann"]
+    for word in forbidden:
+        assert word not in desc.lower(), f"Forbidden word '{word}' found in natural description"
+
+
+def test_describe_belief_natural_leaning():
+    """Test natural description for leaning state (snapshot)."""
+    question = "Is free will compatible with determinism?"
+    stances = [
+        "Compatibilism: free will and determinism can coexist",
+        "Libertarianism: free will requires indeterminism",
+        "Hard determinism: free will is an illusion",
+    ]
+    rho = init_state(3, prior=[0.65, 0.25, 0.10], coherence=0.2)
+    state = BeliefState(question=question, stances=stances, rho=rho)
+    desc = describe_belief(state, "natural")
+
+    assert "Question:" in desc
+    assert "Stances:" in desc
+    assert "Currently leaning toward: \"Compatibilism: free will and determinism can coexist\"" in desc
+    assert "65%" in desc or "60%" in desc
+    # With 65/25/10 split, normalized Shannon entropy ~0.78 -> "very uncertain"
+    assert "very uncertain" in desc or "uncertain" in desc
 
 
 def test_describe_belief_natural_collapsed():
-    """Test natural description for collapsed state."""
-    state = MockState([0.7, 0.2, 0.1], history=[{"event": "collapse"}])
+    """Test natural description for collapsed state via CollapseRule on real BeliefState."""
+    question = "Is free will compatible with determinism?"
+    stances = [
+        "Compatibilism: free will and determinism can coexist",
+        "Libertarianism: free will requires indeterminism",
+        "Hard determinism: free will is an illusion",
+    ]
+    rho = init_state(3, prior=[0.7, 0.2, 0.1], coherence=0.1)
+    state = BeliefState(question=question, stances=stances, rho=rho)
+
+    # Use CollapseRule to trigger collapse
+    rule = CollapseRule(trigger="conflict", threshold=0.5)
+    # Manually set collapsed since we're testing the description, not the rule logic
+    state.collapsed = True
+    state.collapsed_index = 0
+    state.history.append({"type": "collapse", "index": 0, "stance": stances[0]})
+
     desc = describe_belief(state, "natural")
-    assert "(collapsed)" in desc
+
+    assert "I've committed to this position." in desc
+    assert "Currently leaning toward: \"Compatibilism: free will and determinism can coexist\"" in desc
+
+    # No physics jargon
+    forbidden = ["superposition", "density matrix", "measurement", "quantum", "born", "von neumann"]
+    for word in forbidden:
+        assert word not in desc.lower()
 
 
 def test_describe_belief_natural_reopened():
     """Test natural description for reopened state."""
-    state = MockState([0.4, 0.35, 0.25], history=[{"event": "reopen"}])
+    question = "Is free will compatible with determinism?"
+    stances = [
+        "Compatibilism: free will and determinism can coexist",
+        "Libertarianism: free will requires indeterminism",
+        "Hard determinism: free will is an illusion",
+    ]
+    rho = init_state(3, prior=[0.4, 0.35, 0.25], coherence=0.1)
+    state = BeliefState(question=question, stances=stances, rho=rho)
+    state.collapsed = False
+    state.collapsed_index = None
+    state.history.append({"type": "reopened", "index": 0, "stance": stances[0]})
+
     desc = describe_belief(state, "natural")
-    assert "(reopened after collapse)" in desc
+
+    assert "I'm reconsidering my position." in desc
+
+
+def test_describe_belief_natural_latest_non_update_event_wins():
+    """Test that latest non-update event (collapse/reopened) wins."""
+    question = "Test question"
+    stances = ["A", "B", "C"]
+    rho = init_state(3, prior=[0.4, 0.35, 0.25], coherence=0.1)
+    state = BeliefState(question=question, stances=stances, rho=rho)
+
+    # History: update, collapse, update, reopened -> should show reopened
+    state.history = [
+        {"type": "update", "label": "arg1"},
+        {"type": "collapse", "index": 0},
+        {"type": "update", "label": "arg2"},
+        {"type": "reopened", "index": 0},
+    ]
+    desc = describe_belief(state, "natural")
+    assert "I'm reconsidering my position." in desc
+    assert "I've committed" not in desc
+
+    # History: update, reopened, update, collapse -> should show collapsed
+    state.history = [
+        {"type": "update", "label": "arg1"},
+        {"type": "reopened", "index": 0},
+        {"type": "update", "label": "arg2"},
+        {"type": "collapse", "index": 1},
+    ]
+    desc = describe_belief(state, "natural")
+    assert "I've committed to this position." in desc
+    assert "I'm reconsidering" not in desc
 
 
 def test_describe_belief_debug():
     """Test debug description."""
-    state = MockState([0.6, 0.3, 0.1])
+    question = "Test question"
+    stances = ["A", "B", "C"]
+    rho = init_state(3, prior=[0.6, 0.3, 0.1], coherence=0.1)
+    state = BeliefState(question=question, stances=stances, rho=rho)
     desc = describe_belief(state, "debug")
     assert "Stances:" in desc
     assert "Lead: stance 0" in desc
@@ -102,7 +190,13 @@ def test_describe_belief_debug():
 
 def test_describe_belief_debug_with_history():
     """Test debug description with history."""
-    state = MockState([0.6, 0.3, 0.1], history=[{"event": "update"}, {"event": "collapse"}])
+    question = "Test question"
+    stances = ["A", "B", "C"]
+    rho = init_state(3, prior=[0.6, 0.3, 0.1], coherence=0.1)
+    state = BeliefState(question=question, stances=stances, rho=rho)
+    state.history = [{"event": "update"}, {"event": "collapse"}]
+    # Also set collapsed for debug status
+    state.collapsed = True
     desc = describe_belief(state, "debug")
     assert "History length: 2" in desc
     assert "Status: COLLAPSED" in desc
@@ -110,17 +204,25 @@ def test_describe_belief_debug_with_history():
 
 def test_build_system_prompt_basic():
     """Test basic system prompt building."""
-    state = MockState([0.7, 0.2, 0.1])
+    question = "Test question"
+    stances = ["A", "B", "C"]
+    rho = init_state(3, prior=[0.7, 0.2, 0.1], coherence=0.1)
+    state = BeliefState(question=question, stances=stances, rho=rho)
     prompt = build_system_prompt(state)
     assert "thoughtful reasoner" in prompt.lower()
     assert "Current belief:" in prompt
-    assert "Leaning toward stance 0" in prompt
+    assert "Question: Test question" in prompt
+    assert "Stances:" in prompt
+    assert "Currently leaning toward:" in prompt
     assert "Rules:" in prompt
 
 
 def test_build_system_prompt_with_journal():
     """Test system prompt with journal context."""
-    state = MockState([0.7, 0.2, 0.1])
+    question = "Test question"
+    stances = ["A", "B", "C"]
+    rho = init_state(3, prior=[0.7, 0.2, 0.1], coherence=0.1)
+    state = BeliefState(question=question, stances=stances, rho=rho)
     journal = "Previous session: debated free will. Collapsed to compatibilism."
     prompt = build_system_prompt(state, journal_ctx=journal)
     assert "Journal context:" in prompt
@@ -130,7 +232,10 @@ def test_build_system_prompt_with_journal():
 
 def test_build_system_prompt_custom_persona():
     """Test system prompt with custom persona."""
-    state = MockState([0.7, 0.2, 0.1])
+    question = "Test question"
+    stances = ["A", "B", "C"]
+    rho = init_state(3, prior=[0.7, 0.2, 0.1], coherence=0.1)
+    state = BeliefState(question=question, stances=stances, rho=rho)
     custom_persona = "You are a skeptical scientist."
     prompt = build_system_prompt(state, persona=custom_persona)
     assert "skeptical scientist" in prompt
@@ -138,7 +243,10 @@ def test_build_system_prompt_custom_persona():
 
 def test_build_system_prompt_custom_rules():
     """Test system prompt with custom rules."""
-    state = MockState([0.7, 0.2, 0.1])
+    question = "Test question"
+    stances = ["A", "B", "C"]
+    rho = init_state(3, prior=[0.7, 0.2, 0.1], coherence=0.1)
+    state = BeliefState(question=question, stances=stances, rho=rho)
     custom_rules = "Custom rule: always be concise."
     prompt = build_system_prompt(state, rules=custom_rules)
     assert "always be concise" in prompt
@@ -147,7 +255,10 @@ def test_build_system_prompt_custom_rules():
 def test_build_system_prompt_config():
     """Test system prompt with config object."""
     from lm.prompt_builder import SystemPromptConfig
-    state = MockState([0.7, 0.2, 0.1])
+    question = "Test question"
+    stances = ["A", "B", "C"]
+    rho = init_state(3, prior=[0.7, 0.2, 0.1], coherence=0.1)
+    state = BeliefState(question=question, stances=stances, rho=rho)
     config = SystemPromptConfig(persona="Test persona", rules="Test rules", include_journal=False)
     prompt = build_system_prompt(state, journal_ctx="Should not appear", config=config)
     assert "Test persona" in prompt
@@ -156,33 +267,37 @@ def test_build_system_prompt_config():
 
 
 def test_build_messages_basic():
-    """Test basic message building."""
+    """Test basic message building returns list[dict]."""
     history = [
-        Message("user", "Hello"),
-        Message("assistant", "Hi there"),
+        {"role": "user", "content": "Hello"},
+        {"role": "assistant", "content": "Hi there"},
     ]
     messages = build_messages("System prompt", history, "New message", max_tokens=1000)
     assert len(messages) == 4  # system + 2 history + user
-    assert messages[0].role == "system"
-    assert messages[0].content == "System prompt"
-    assert messages[-1].role == "user"
-    assert messages[-1].content == "New message"
+    assert messages[0]["role"] == "system"
+    assert messages[0]["content"] == "System prompt"
+    assert messages[-1]["role"] == "user"
+    assert messages[-1]["content"] == "New message"
+    # All should be dicts
+    for m in messages:
+        assert isinstance(m, dict)
+        assert "role" in m
+        assert "content" in m
 
 
 def test_build_messages_token_budget():
     """Test message building respects token budget."""
-    # Each message ~10 tokens, budget = 35 tokens
     history = [
-        Message("user", "A" * 40),  # ~10 tokens
-        Message("assistant", "B" * 40),
-        Message("user", "C" * 40),
-        Message("assistant", "D" * 40),
+        {"role": "user", "content": "A" * 40},  # ~10 tokens
+        {"role": "assistant", "content": "B" * 40},
+        {"role": "user", "content": "C" * 40},
+        {"role": "assistant", "content": "D" * 40},
     ]
-    # System (5) + new user (5) = 10, leaves 25 for history = 2 messages
+    # System (5) + new user (5) = 10, leaves 25 for history = 2 messages (1 pair)
     messages = build_messages("Sys" * 2, history, "New" * 2, max_tokens=35,
                               token_estimate_fn=lambda s: len(s) // 4)
-    # Should keep system + 2 most recent history + new user
-    assert len(messages) <= 5  # system + up to 3 history + user
+    # Should keep system + 1 pair (2 messages) + new user = 4 total
+    assert len(messages) == 4
 
 
 def test_build_messages_never_drops_system():
@@ -191,16 +306,52 @@ def test_build_messages_never_drops_system():
     messages = build_messages("System", history, "User", max_tokens=10,
                               token_estimate_fn=lambda s: len(s))
     assert len(messages) == 2  # system + user only
-    assert messages[0].role == "system"
-    assert messages[0].content == "System"
+    assert messages[0]["role"] == "system"
+    assert messages[0]["content"] == "System"
+
+
+def test_build_messages_never_starts_with_assistant():
+    """Test that message list never starts with assistant (after system)."""
+    history = [
+        {"role": "assistant", "content": "Orphaned assistant message"},
+        {"role": "user", "content": "User 1"},
+        {"role": "assistant", "content": "Assistant 1"},
+    ]
+    messages = build_messages("System", history, "New user", max_tokens=1000)
+    # First non-system should be user
+    non_system = [m for m in messages if m["role"] != "system"]
+    assert non_system[0]["role"] == "user"
 
 
 def test_build_messages_empty_history():
     """Test message building with empty history."""
     messages = build_messages("System", [], "User message", max_tokens=100)
     assert len(messages) == 2
-    assert messages[0].role == "system"
-    assert messages[1].role == "user"
+    assert messages[0]["role"] == "system"
+    assert messages[1]["role"] == "user"
+
+
+def test_build_messages_trims_pairs():
+    """Test that trimming removes oldest user/assistant pairs together."""
+    history = [
+        {"role": "user", "content": "Old user"},
+        {"role": "assistant", "content": "Old assistant"},
+        {"role": "user", "content": "Recent user"},
+        {"role": "assistant", "content": "Recent assistant"},
+    ]
+    # Budget only allows system + 1 pair + new user
+    # "Sys"=3chars, "New"=3chars = 0 tokens each (//4)
+    # "Recent user"=11chars=2 tokens, "Recent assistant"=16chars=4 tokens = 6 tokens
+    # "Old user"=8chars=2 tokens, "Old assistant"=14chars=3 tokens = 5 tokens
+    # Need max_tokens < 6+5 = 11 to force dropping oldest pair
+    # Use max_tokens=8 (allows system+new_user+recent_pair=6, not old_pair=5)
+    messages = build_messages("Sys", history, "New", max_tokens=8,
+                              token_estimate_fn=lambda s: len(s) // 4)
+    # Should keep the most recent pair
+    non_system = [m for m in messages if m["role"] != "system"]
+    assert non_system[0]["content"] == "Recent user"
+    assert non_system[1]["content"] == "Recent assistant"
+    assert non_system[2]["content"] == "New"
 
 
 def test_format_belief_update_note_support():
@@ -253,7 +404,7 @@ def test_format_belief_update_note_collapsed():
         [0.1, 0.1, 0.8],
         collapsed=True,
     )
-    assert "BELIEF COLLAPSED" in note
+    assert "[COLLAPSED]" in note
 
 
 def test_format_belief_update_note_reopened():
@@ -265,7 +416,7 @@ def test_format_belief_update_note_reopened():
         [0.4, 0.3, 0.3],
         reopened=True,
     )
-    assert "BELIEF REOPENED" in note
+    assert "[REOPENED]" in note
 
 
 def test_estimate_tokens():
@@ -273,6 +424,16 @@ def test_estimate_tokens():
     assert estimate_tokens("") == 0
     assert estimate_tokens("abcd") == 1
     assert estimate_tokens("a" * 100) == 25
+
+
+def test_journal_ctx_none_works():
+    """Test that journal_ctx=None works without error."""
+    question = "Test question"
+    stances = ["A", "B", "C"]
+    rho = init_state(3, prior=[0.7, 0.2, 0.1], coherence=0.1)
+    state = BeliefState(question=question, stances=stances, rho=rho)
+    prompt = build_system_prompt(state, journal_ctx=None)
+    assert "Journal context:" not in prompt
 
 
 if __name__ == "__main__":
