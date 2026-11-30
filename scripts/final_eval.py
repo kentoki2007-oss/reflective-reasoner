@@ -255,6 +255,25 @@ Examples:
     checkpoint_train_qids = set(checkpoint.get("train_qids", []))
     checkpoint_val_qids = set(checkpoint.get("val_qids", []))
 
+    # Check for empty train_qids or val_qids in checkpoint
+    unverified = False
+    if not checkpoint_train_qids:
+        if args.allow_unverified:
+            print("WARNING: Checkpoint has empty train_qids. Marking output as UNVERIFIED.")
+            unverified = True
+        else:
+            print("ERROR: Checkpoint has empty train_qids. Aborting.", file=sys.stderr)
+            print("This checkpoint may not have been properly trained.", file=sys.stderr)
+            sys.exit(1)
+    if not checkpoint_val_qids:
+        if args.allow_unverified:
+            print("WARNING: Checkpoint has empty val_qids. Marking output as UNVERIFIED.")
+            unverified = True
+        else:
+            print("ERROR: Checkpoint has empty val_qids. Aborting.", file=sys.stderr)
+            print("This checkpoint may not have been properly trained.", file=sys.stderr)
+            sys.exit(1)
+
     overlap_train_test = checkpoint_train_qids & test_qids
     overlap_val_test = checkpoint_val_qids & test_qids
 
@@ -262,6 +281,7 @@ Examples:
         if args.allow_unverified:
             print(f"WARNING: Test split overlaps with training questions from checkpoint: {overlap_train_test}")
             print("Continuing anyway due to --allow-unverified flag.")
+            unverified = True
         else:
             print(f"ERROR: Test split overlaps with training questions from checkpoint: {overlap_train_test}", file=sys.stderr)
             print("This indicates data leakage. Aborting.", file=sys.stderr)
@@ -270,15 +290,16 @@ Examples:
         if args.allow_unverified:
             print(f"WARNING: Test split overlaps with validation questions from checkpoint: {overlap_val_test}")
             print("Continuing anyway due to --allow-unverified flag.")
+            unverified = True
         else:
             print(f"ERROR: Test split overlaps with validation questions from checkpoint: {overlap_val_test}", file=sys.stderr)
             print("This indicates data leakage. Aborting.", file=sys.stderr)
             sys.exit(1)
 
-    if not args.allow_unverified:
+    if not args.allow_unverified and not unverified:
         print("Data leakage check passed: test split is disjoint from checkpoint train/val splits.")
     else:
-        print("Data leakage check skipped (--allow-unverified flag set).")
+        print("Data leakage check skipped or warnings issued (--allow-unverified flag set or empty qids).")
 
     # Extract encoder config from checkpoint
     enc_config = checkpoint.get("encoder_config", {})
@@ -379,6 +400,7 @@ Examples:
         "model_path": str(args.model_path),
         "splits_path": str(args.splits),
         "data_path": str(args.data),
+        "unverified": unverified,
         "checkpoint_config": {
             "mode": checkpoint_mode,
             "strength_init": checkpoint_strength_init,
@@ -419,6 +441,8 @@ Examples:
     print(f"{'='*60}")
     print(f"Test questions: {len(test_questions)}")
     print(f"Test QIDs: {list(test_qids)}")
+    if unverified:
+        print("UNVERIFIED: checkpoint had empty train_qids or val_qids, or --allow-unverified was used.")
     print(f"\n{'Metric':<30} {'Quantum':>12} {'Baseline':>12} {'Do-Nothing':>12}")
     print(f"{'-'*30} {'-'*12} {'-'*12} {'-'*12}")
     metrics_to_show = [
