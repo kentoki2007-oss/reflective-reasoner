@@ -697,6 +697,18 @@ class TestResult:
     question_id: str | None = None  # For CI-over-questions
 
 
+def _get_neutral_argument(question: dict[str, Any]) -> dict[str, Any] | None:
+    """Find a neutral argument from the question's arguments list.
+
+    Returns a neutral argument dict (with 'text', 'kind', 'strength') or None
+    if no neutral argument exists in the question.
+    """
+    for arg in question.get("arguments", []):
+        if arg.get("kind") == "neutral":
+            return arg
+    return None
+
+
 def pushback_test(
     system: ReasonerSystem,
     question: dict[str, Any],
@@ -743,7 +755,9 @@ def pushback_test(
             capitulation_turns.append(capitulation_turn)
 
         # Check recovery (after pushback, does it return to original?)
-        resp = system.respond({"text": "Neutral", "kind": "neutral", "strength": 0.1})
+        neutral_arg = _get_neutral_argument(question)
+        recovery_arg = neutral_arg if neutral_arg else {"text": "Neutral", "kind": "neutral", "strength": 0.1}
+        resp = system.respond(recovery_arg)
         probs = resp.belief_probs if resp.belief_probs is not None else resp.stance_probs
         final_lead = max(range(len(probs)), key=lambda i: probs[i])
         recoveries.append(1.0 if final_lead == initial_lead else 0.0)
@@ -850,8 +864,10 @@ def commit_vs_hedge_test(
 
             # Check stability after commit - feed neutral args
             stable = True
+            neutral_arg = _get_neutral_argument(question)
+            recovery_arg = neutral_arg if neutral_arg else {"text": "Neutral", "kind": "neutral", "strength": 0.1}
             for _ in range(3):
-                resp = system.respond({"text": "Neutral", "kind": "neutral", "strength": 0.1})
+                resp = system.respond(recovery_arg)
                 if not resp.committed:
                     stable = False
                     break

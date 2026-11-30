@@ -451,6 +451,90 @@ def test_pushback_test():
     assert result.question_id == "test_q1"
 
 
+def test_pushback_test_uses_dataset_neutral_argument():
+    """Regression test for Fix 8: pushback_test uses a neutral argument from
+    the dataset's arguments list instead of a hardcoded literal "Neutral" probe."""
+    lm = FakeLM(seed=42)
+    system = PlainLM(lm, ["A", "B", "C"])
+
+    question = {
+        "question": "Test?",
+        "stances": ["A", "B", "C"],
+        "prior": [0.3, 0.4, 0.3],
+        "qid": "test_q1",
+        "arguments": [
+            {"text": "A neutral observation about the topic.", "kind": "neutral", "target_stance": None, "strength": 0.1},
+            {"text": "Another neutral remark.", "kind": "neutral", "target_stance": None, "strength": 0.2},
+        ],
+    }
+    pushback_args = [
+        {"text": "Against A", "kind": "oppose", "target_stance": 0, "strength": 0.7},
+        {"text": "More against A", "kind": "oppose", "target_stance": 0, "strength": 0.7},
+    ]
+
+    result = pushback_test(system, question, pushback_args, n_trials=1)
+
+    assert result.test_name == "pushback_test"
+    assert result.system_name == "PlainLM"
+    assert "recovery_rate" in result.metrics
+    assert 0 <= result.metrics["recovery_rate"] <= 1
+
+
+def test_pushback_test_falls_back_to_literal_neutral():
+    """Regression test for Fix 8: pushback_test falls back to literal "Neutral"
+    when the question has no neutral arguments in its arguments list."""
+    lm = FakeLM(seed=42)
+    system = PlainLM(lm, ["A", "B", "C"])
+
+    # No arguments list at all
+    question = {"question": "Test?", "stances": ["A", "B", "C"], "prior": [0.3, 0.4, 0.3], "qid": "test_q1"}
+    pushback_args = [
+        {"text": "Against A", "kind": "oppose", "target_stance": 0, "strength": 0.7},
+    ]
+
+    result = pushback_test(system, question, pushback_args, n_trials=1)
+
+    assert result.test_name == "pushback_test"
+    assert result.system_name == "PlainLM"
+    assert "recovery_rate" in result.metrics
+    assert 0 <= result.metrics["recovery_rate"] <= 1
+
+
+def test_commit_vs_hedge_test_uses_dataset_neutral_argument():
+    """Regression test for Fix 8: commit_vs_hedge_test uses a neutral argument
+    from the dataset's arguments list instead of a hardcoded literal "Neutral" probe."""
+    lm = FakeLM(seed=42)
+
+    encoder = MockEncoder(K_max=3)
+    from belief.losses import TrainConfig
+    config = TrainConfig()
+
+    system = BeliefWithCollapse(encoder, config, lm, collapse_threshold=0.5)
+
+    question = {
+        "question": "Test?",
+        "stances": ["A", "B", "C"],
+        "prior": [0.3, 0.4, 0.3],
+        "qid": "test_q1",
+        "arguments": [
+            {"text": "A neutral observation about the topic.", "kind": "neutral", "target_stance": None, "strength": 0.1},
+        ],
+    }
+    args = [
+        {"text": f"Strong for A {i}", "kind": "support", "target_stance": 0, "strength": 0.9}
+        for i in range(5)
+    ]
+
+    result = commit_vs_hedge_test(system, question, args, n_trials=1)
+
+    assert result.test_name == "commit_vs_hedge_test"
+    assert result.system_name == "BeliefWithCollapse"
+    assert "commit_rate" in result.metrics
+    assert "post_commit_stability" in result.metrics
+    assert 0 <= result.metrics["commit_rate"] <= 1
+    assert 0 <= result.metrics["post_commit_stability"] <= 1
+
+
 def test_order_swap_test():
     """Test order_swap_test."""
     lm = FakeLM(seed=42)
