@@ -606,8 +606,9 @@ def test_embed_texts_cache_key_collision(tmp_path):
         mock_model.encode.side_effect = mock_encode
         mock_get_model.return_value = mock_model
 
-        emb1 = embed_texts(["ab", "c"], cache_dir=tmp_path)
-        emb2 = embed_texts(["a", "bc"], cache_dir=tmp_path)
+        # Use CPU device for deterministic test
+        emb1 = embed_texts(["ab", "c"], cache_dir=tmp_path, device="cpu")
+        emb2 = embed_texts(["a", "bc"], cache_dir=tmp_path, device="cpu")
 
         # Different inputs -> different embeddings, two separate cache files
         assert not torch.allclose(emb1, emb2)
@@ -615,7 +616,7 @@ def test_embed_texts_cache_key_collision(tmp_path):
         assert len(list(tmp_path.glob("*.pt"))) == 2
 
         # Same input again must hit the cache (no extra encode call)
-        emb1_again = embed_texts(["ab", "c"], cache_dir=tmp_path)
+        emb1_again = embed_texts(["ab", "c"], cache_dir=tmp_path, device="cpu")
         assert torch.allclose(emb1, emb1_again)
         assert mock_model.encode.call_count == 2
 
@@ -789,6 +790,57 @@ def test_init_coherence_pure():
         assert cross.abs().max() < 1e-5
         cross2 = rho_0[3:5, :3]
         assert cross2.abs().max() < 1e-5
+
+
+# ---------------------------------------------------------------------------
+# Fix C: get_measurement_operator must not disturb the global torch RNG state.
+# ---------------------------------------------------------------------------
+
+def test_get_measurement_operator_leaves_global_rng_unchanged():
+    """Fix C: get_measurement_operator uses a local torch.Generator, so the
+    global RNG state must be identical before and after the call."""
+    encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+    encoder.eval()
+
+    arg_emb = torch.randn(384)
+
+    # Capture global RNG state before the call.
+    state_before = torch.get_rng_state()
+
+    # Call get_measurement_operator without stance_embs, which exercises the
+    # local-Generator default-embedding path (the path that used to call
+    # torch.manual_seed(42)).
+    with torch.no_grad():
+        M = encoder.get_measurement_operator(arg_emb, K_max=5)
+
+    # Capture global RNG state after the call.
+    state_after = torch.get_rng_state()
+
+    assert torch.equal(state_before, state_after), \
+        "get_measurement_operator modified the global torch RNG state"
+    assert M.shape == (5, 5)
+
+
+def test_get_measurement_operator_reproducible_without_global_rng():
+    """Fix C: get_measurement_operator is reproducible across calls (seeded from
+    arg_emb) without touching global RNG."""
+    encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+    encoder.eval()
+
+    arg_emb = torch.randn(384)
+
+    state_before = torch.get_rng_state()
+
+    with torch.no_grad():
+        M1 = encoder.get_measurement_operator(arg_emb, K_max=5)
+        M2 = encoder.get_measurement_operator(arg_emb, K_max=5)
+
+    state_after = torch.get_rng_state()
+
+    assert torch.equal(state_before, state_after), \
+        "get_measurement_operator modified the global torch RNG state"
+    assert torch.allclose(M1, M2), \
+        "get_measurement_operator should be deterministic for the same arg_emb"
 
 
 if __name__ == "__main__":

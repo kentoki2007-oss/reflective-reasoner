@@ -15,8 +15,10 @@ from belief.state import (
     conflict,
     stance_probs,
     is_valid,
+    project_to_valid,
 )
 from belief.collapse import CollapseRule, run_sequence
+from belief.losses import TrainConfig
 
 
 # ============================================================================
@@ -798,6 +800,377 @@ class TestConflictTriggerWithPureState:
         """Conflict should be the default trigger."""
         rule = CollapseRule()
         assert rule.trigger == "conflict"
+
+
+# ============================================================================
+# Phase 2 Tests: New reopen_drop criterion, conflict threshold validation, harness integration
+# ============================================================================
+
+class TestReopenDrop:
+    """Test the new reopen_drop criterion for reopening collapsed states."""
+
+    def _create_state_with_probs(self, probs, device, dtype, question="Q?", stances=None):
+        """Helper to create a BeliefState with exact stance probabilities (diagonal rho)."""
+        if stances is None:
+            stances = [f"S{i}" for i in range(len(probs))]
+        # Ensure probs sum to 1.0
+        probs_tensor = torch.tensor(probs, dtype=torch.float32, device=device)
+        probs_tensor = probs_tensor / probs_tensor.sum()
+        rho = torch.diag(probs_tensor.to(dtype=dtype))
+        # Diagonal matrix with trace=1 is already valid, no need for project_to_valid
+        return BeliefState(question=question, stances=stances, rho=rho)
+
+    def test_reopen_drop_fires_for_moderate_strength(self, device, dtype):
+        """
+        reopen_drop should fire when a strong contradicting argument reduces
+        the collapsed stance probability by more than reopen_drop.
+        The old born_prob criterion alone would not fire for s=0.5.
+        """
+        # Create a state with moderate prior, then collapse it
+        rho = init_state(3, prior=[0.33, 0.34, 0.33], coherence=0.0, dtype=dtype, device=device)
+        state = BeliefState(question="Q?", stances=["A", "B", "C"], rho=rho)
+
+        rule = CollapseRule(
+            trigger="entropy",
+            threshold=0.1,
+            selection="argmax",
+            post_collapse="soft",
+            leak=0.05,
+            refractory_steps=0,
+            reopen_threshold=0.01,  # Very low - born_prob criterion won't fire for s=0.5
+            reopen_drop=0.25,
+        )
+
+        # First, collapse the state to stance 1 (which has highest prob 0.34)
+        event1 = rule.check(state)
+        assert event1 is not None and event1["type"] == "collapse"
+        assert state.collapsed
+        assert state.collapsed_index == 1  # stance B had highest prior
+
+        # After collapse with soft post_collapse, prob of collapsed stance ~0.95
+        current_probs = stance_probs(state.rho).tolist()
+        assert current_probs[1] > 0.9  # Collapsed stance should have high prob
+
+        # Simulate a contradicting argument by creating a state with reduced probability
+        # for the collapsed stance. Use a diagonal rho with exact probabilities.
+        # We want the dropped prob to be > 0.25, so if before was ~0.95, after should be < 0.70
+        dropped_probs = [0.15, 0.65, 0.20]  # Stance 1 dropped from ~0.95 to 0.65 (drop = 0.30)
+        state.rho = self._create_state_with_probs(dropped_probs, device, dtype).rho
+
+        # Now check with probs_before showing the drop
+        probs_before = current_probs
+        event2 = rule.check(state, born_prob=0.3, probs_before=probs_before)
+        assert event2 is not None and event2["type"] == "reopened"
+        assert not state.collapsed
+        assert event2["trigger_value"] > 0.25  # The drop amount
+
+    def test_reopen_drop_requires_significant_drop(self, device, dtype):
+        """reopen_drop should not fire for small probability changes."""
+        rho = init_state(3, prior=[0.33, 0.34, 0.33], coherence=0.0, dtype=dtype, device=device)
+        state = BeliefState(question="Q?", stances=["A", "B", "C"], rho=rho)
+
+        rule = CollapseRule(
+            trigger="entropy",
+            threshold=0.1,
+            selection="argmax",
+            post_collapse="soft",
+            leak=0.05,
+            refractory_steps=0,
+            reopen_threshold=0.01,
+            reopen_drop=0.25,
+        )
+
+        # Collapse
+        rule.check(state)
+        assert state.collapsed
+
+        # Small drop - should not reopen
+        probs_before = stance_probs(state.rho).tolist()
+        # Create state with only 0.1 drop
+        dropped_probs = probs_before.copy()
+        dropped_probs[state.collapsed_index] -= 0.1  # Only 0.1 drop < 0.25 threshold
+        state.rho = self._create_state_with_probs(dropped_probs, device, dtype).rho
+
+        # Check - should not reopen
+        event = rule.check(state, born_prob=0.3, probs_before=probs_before)
+        assert event is None
+        assert state.collapsed
+
+    def test_born_prob_and_reopen_drop_both_work(self, device, dtype):
+        """Either born_prob criterion OR reopen_drop criterion can trigger reopen."""
+        rho = init_state(3, prior=[0.33, 0.34, 0.33], coherence=0.0, dtype=dtype, device=device)
+        state = BeliefState(question="Q?", stances=["A", "B", "C"], rho=rho)
+
+        rule = CollapseRule(
+            trigger="entropy",
+            threshold=0.1,
+            selection="argmax",
+            post_collapse="soft",
+            leak=0.05,
+            refractory_steps=0,
+            reopen_threshold=0.01,
+            reopen_drop=0.25,
+        )
+
+        # Collapse
+        rule.check(state)
+        assert state.collapsed
+
+        # Test 1: born_prob criterion (very low born_prob)
+        probs_before = stance_probs(state.rho).tolist()
+        event1 = rule.check(state, born_prob=0.001, probs_before=probs_before)
+        assert event1 is not None and event1["type"] == "reopened"
+        assert event1["trigger_value"] == 0.001
+        assert not state.collapsed
+
+        # Re-collapse for test 2
+        rule.check(state)
+        assert state.collapsed
+
+        # Test 2: reopen_drop criterion (with moderate born_prob that wouldn't trigger alone)
+        probs_before2 = stance_probs(state.rho).tolist()
+        # Create state with large probability drop (> 0.25)
+        # probs_before2 is ~ [0.0236, 0.9529, 0.0236] after soft collapse
+        # We want current_probs[1] < 0.9529 - 0.25 = 0.7029
+        # Set to [0.175, 0.65, 0.175] which sums to 1.0
+        # Drop = 0.9529 - 0.65 = 0.3029 > 0.25
+        dropped_probs = [0.175, 0.65, 0.175]
+        state.rho = self._create_state_with_probs(dropped_probs, device, dtype).rho
+
+        event2 = rule.check(state, born_prob=0.3, probs_before=probs_before2)
+        assert event2 is not None and event2["type"] == "reopened"
+        assert event2["trigger_value"] > 0.25
+
+
+class TestConflictThresholdWarning:
+    """Test one-time warning when conflict threshold exceeds maximum possible value."""
+
+    def test_conflict_threshold_warning_once(self, device, dtype):
+        """Warning should be emitted exactly once when threshold > 1 - 1/K."""
+        # K=3, max conflict = 1 - 1/3 = 0.667
+        # Set threshold = 0.8 > 0.667
+        rule = CollapseRule(trigger="conflict", threshold=0.8, selection="argmax")
+
+        rho = init_state(3, prior=[0.33, 0.34, 0.33], coherence=0.0, dtype=dtype, device=device)
+        state = BeliefState(question="Q?", stances=["A", "B", "C"], rho=rho)
+
+        import warnings
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            # First check - should warn
+            rule.check(state)
+            assert len(w) == 1
+            assert "exceeds maximum possible conflict" in str(w[0].message)
+            assert "0.667" in str(w[0].message)  # max conflict for K=3
+
+        # Second check - should NOT warn again
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            rule.check(state)
+            assert len(w) == 0, "Warning should only be emitted once"
+
+    def test_conflict_threshold_no_warning_when_valid(self, device, dtype):
+        """No warning when threshold <= 1 - 1/K."""
+        # K=5, max conflict = 1 - 1/5 = 0.8
+        # Set threshold = 0.6 < 0.8
+        rule = CollapseRule(trigger="conflict", threshold=0.6, selection="argmax")
+
+        rho = init_state(5, prior=[0.2]*5, coherence=0.0, dtype=dtype, device=device)
+        state = BeliefState(question="Q?", stances=["A", "B", "C", "D", "E"], rho=rho)
+
+        import warnings
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            rule.check(state)
+            # Should not warn about threshold exceeding max
+            conflict_warnings = [x for x in w if "exceeds maximum possible conflict" in str(x.message)]
+            assert len(conflict_warnings) == 0
+
+
+class TestHarnessIntegration:
+    """Test BeliefWithCollapse harness integration with CollapseRule."""
+
+    def test_harness_collapses_torn_state(self, device, dtype):
+        """BeliefWithCollapse should collapse a deliberately torn (high conflict) state."""
+        from eval.harness import BeliefWithCollapse, FakeLM
+
+        # Create a mock encoder for testing
+        class MockEncoder:
+            def __init__(self, K_max=3):
+                self.K_max = K_max
+                self.embed_dim = 384
+
+            def get_measurement_operator(self, arg_emb, K_max, target_stance=None, stance_embs=None, stance_mask=None):
+                import torch
+                M = torch.eye(K_max, dtype=torch.complex64)
+                if target_stance is not None:
+                    M[target_stance, target_stance] = 0.6
+                return M
+
+            def embed_texts(self, texts):
+                import torch
+                return [torch.randn(self.embed_dim) for _ in texts]
+
+        encoder = MockEncoder(K_max=3)
+        config = TrainConfig()
+
+        fake_lm = FakeLM(seed=42)
+
+        # Use conflict trigger with low threshold (0.3) - should collapse easily
+        system = BeliefWithCollapse(
+            encoder, config, fake_lm,
+            collapse_threshold=0.3,
+            device="cpu",
+            trigger="conflict",
+            post_collapse="soft",
+            refractory_steps=0,
+        )
+
+        question = {"question": "Test?", "stances": ["A", "B", "C"]}
+        prior = [0.33, 0.34, 0.33]  # Torn state - high conflict
+        system.reset(question, prior)
+
+        # Feed neutral arguments - state stays torn
+        for i in range(3):
+            resp = system.respond({"text": f"Neutral argument {i}", "kind": "neutral", "strength": 0.1})
+            # With low threshold and high conflict, should collapse
+            if resp.committed:
+                break
+
+        # Should have collapsed due to high conflict (0.66 > 0.3)
+        assert resp.committed, f"Expected collapse on torn state, but committed={resp.committed}"
+        assert system.tracker.state.collapsed
+
+    def test_harness_does_not_collapse_confident_state(self, device, dtype):
+        """BeliefWithCollapse should NOT collapse a confident (low conflict) state."""
+        from eval.harness import BeliefWithCollapse, FakeLM
+
+        class MockEncoder:
+            def __init__(self, K_max=3):
+                self.K_max = K_max
+                self.embed_dim = 384
+
+            def get_measurement_operator(self, arg_emb, K_max, target_stance=None, stance_embs=None, stance_mask=None):
+                import torch
+                M = torch.eye(K_max, dtype=torch.complex64)
+                if target_stance is not None:
+                    M[target_stance, target_stance] = 0.6
+                return M
+
+            def embed_texts(self, texts):
+                import torch
+                return [torch.randn(self.embed_dim) for _ in texts]
+
+        encoder = MockEncoder(K_max=3)
+        config = TrainConfig()
+
+        fake_lm = FakeLM(seed=42)
+
+        # Use conflict trigger with threshold 0.5
+        system = BeliefWithCollapse(
+            encoder, config, fake_lm,
+            collapse_threshold=0.5,
+            device="cpu",
+            trigger="conflict",
+            post_collapse="soft",
+            refractory_steps=0,
+        )
+
+        question = {"question": "Test?", "stances": ["A", "B", "C"]}
+        prior = [0.05, 0.9, 0.05]  # Confident state - low conflict (0.1)
+        system.reset(question, prior)
+
+        # Feed neutral arguments
+        for i in range(3):
+            resp = system.respond({"text": f"Neutral argument {i}", "kind": "neutral", "strength": 0.1})
+
+        # Should NOT collapse because conflict (0.1) < threshold (0.5)
+        assert not resp.committed, f"Expected no collapse on confident state, but committed={resp.committed}"
+        assert not system.tracker.state.collapsed
+
+
+class TestRefractoryReopenInterplay:
+    """Test that refractory period and reopen interplay still works correctly."""
+
+    def _create_state_with_probs(self, probs, device, dtype, question="Q?", stances=None):
+        """Helper to create a BeliefState with exact stance probabilities (diagonal rho)."""
+        if stances is None:
+            stances = [f"S{i}" for i in range(len(probs))]
+        # Ensure probs sum to 1.0
+        probs_tensor = torch.tensor(probs, dtype=torch.float32, device=device)
+        probs_tensor = probs_tensor / probs_tensor.sum()
+        rho = torch.diag(probs_tensor.to(dtype=dtype))
+        # Diagonal matrix with trace=1 is already valid, no need for project_to_valid
+        return BeliefState(question=question, stances=stances, rho=rho)
+
+    def test_refractory_blocks_collapse_after_reopen(self, device, dtype):
+        """After reopen, refractory should block immediate re-collapse."""
+        rho = init_state(3, prior=[0.33, 0.34, 0.33], coherence=0.0, dtype=dtype, device=device)
+        state = BeliefState(question="Q?", stances=["A", "B", "C"], rho=rho)
+
+        rule = CollapseRule(
+            trigger="entropy",
+            threshold=0.1,
+            selection="argmax",
+            refractory_steps=2,
+            reopen_threshold=0.01,
+            reopen_drop=0.25,
+        )
+
+        # Collapse
+        rule.check(state)
+        assert state.collapsed
+
+        # Reopen with surprising evidence
+        rule.check(state, born_prob=0.001)
+        assert not state.collapsed
+
+        # Refractory is set on reopen, so immediate collapse should be blocked
+        event3 = rule.check(state)
+        assert event3 is None, "Should be blocked by refractory after reopen"
+
+        # Second check: refractory = 1 -> blocked
+        event4 = rule.check(state)
+        assert event4 is None, "Should be blocked by refractory (1 remaining)"
+
+        # Third check: refractory = 0 -> should collapse
+        event5 = rule.check(state)
+        assert event5 is not None and event5["type"] == "collapse"
+        assert state.collapsed
+
+    def test_reopen_drop_refractory_interplay(self, device, dtype):
+        """reopen_drop criterion should also respect refractory period."""
+        rho = init_state(3, prior=[0.33, 0.34, 0.33], coherence=0.0, dtype=dtype, device=device)
+        state = BeliefState(question="Q?", stances=["A", "B", "C"], rho=rho)
+
+        rule = CollapseRule(
+            trigger="entropy",
+            threshold=0.1,
+            selection="argmax",
+            refractory_steps=2,
+            reopen_threshold=0.01,
+            reopen_drop=0.25,
+        )
+
+        # Collapse
+        rule.check(state)
+        assert state.collapsed
+
+        # Reopen via reopen_drop
+        probs_before = stance_probs(state.rho).tolist()
+        # probs_before is ~ [0.0236, 0.9529, 0.0236] after soft collapse
+        # We want current_probs[1] < 0.9529 - 0.25 = 0.7029
+        # Set to [0.175, 0.65, 0.175] which sums to 1.0
+        # Drop = 0.9529 - 0.65 = 0.3029 > 0.25
+        dropped_probs = [0.175, 0.65, 0.175]
+        state.rho = self._create_state_with_probs(dropped_probs, device, dtype).rho
+
+        rule.check(state, born_prob=0.3, probs_before=probs_before)
+        assert not state.collapsed
+
+        # Refractory should block immediate re-collapse
+        event = rule.check(state)
+        assert event is None
 
 
 if __name__ == "__main__":

@@ -728,7 +728,6 @@ class ArgumentEncoder(nn.Module):
     def get_measurement_operator(
         self,
         arg_emb: Tensor,
-        strength: float,
         K_max: int,
         target_stance: int | None = None,
         stance_embs: Tensor | None = None,
@@ -741,7 +740,6 @@ class ArgumentEncoder(nn.Module):
 
         Args:
             arg_emb: Argument embedding of shape (embed_dim,).
-            strength: Argument strength (not directly used, forward computes its own).
             K_max: Number of stances (should match self.K_max).
             target_stance: Target stance index (used to create stance_mask if provided).
             stance_embs: Optional stance embeddings of shape (K, embed_dim).
@@ -751,9 +749,18 @@ class ArgumentEncoder(nn.Module):
             Measurement operator M of shape (K, K).
         """
         if stance_embs is None:
-            # Create simple default stance embeddings (random but fixed)
-            torch.manual_seed(42)
-            stance_embs = torch.randn(K_max, self.embed_dim, dtype=arg_emb.dtype, device=arg_emb.device)
+            # Create simple default stance embeddings using a local Generator
+            # so global RNG state is not affected. Seed is derived from arg_emb
+            # for reproducibility without touching global RNG.
+            seed = int(arg_emb.abs().sum().item() * 1e6) % (2**32)
+            generator = torch.Generator(device=arg_emb.device)
+            generator.manual_seed(seed)
+            with torch.no_grad():
+                stance_embs = torch.randn(
+                    K_max, self.embed_dim,
+                    dtype=arg_emb.dtype, device=arg_emb.device,
+                    generator=generator,
+                )
 
         if stance_mask is None and target_stance is not None:
             # Create mask that highlights the target stance
@@ -814,6 +821,12 @@ def embed_texts(
         cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
 
+    # Load model (frozen) - cached via lru_cache
+    if device is None:
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    else:
+        device = torch.device(device)
+
     # Generate cache key from texts and model (using json.dumps to avoid collision)
     text_hash = hashlib.sha256(json.dumps(texts, sort_keys=True).encode()).hexdigest()[:16]
     cache_key = f"{model_name.replace('/', '_')}_{text_hash}.pt"
@@ -822,17 +835,14 @@ def embed_texts(
     # Try loading from cache
     if cache_path.exists():
         try:
+            # Load cache on CPU first (for portability), then move to requested device
             cached = torch.load(cache_path, map_location="cpu", weights_only=True)
             if cached.shape[0] == len(texts):  # Check batch size matches
-                return cached
+                return cached.to(device)
         except Exception:
             pass  # Fall through to recompute
 
-    # Load model (frozen) - cached via lru_cache
-    if device is None:
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    else:
-        device = torch.device(device)
+    model = _get_sentence_transformer(model_name, device)
 
     model = _get_sentence_transformer(model_name, device)
 
@@ -847,12 +857,12 @@ def embed_texts(
             normalize_embeddings=True,  # Unit norm embeddings
         )
 
-    # Ensure float32 on CPU for caching
-    embeddings = embeddings.detach().to(torch.float32).cpu()
+    # Ensure float32 (keep on requested device for parity, move to CPU only for caching)
+    embeddings = embeddings.detach().to(torch.float32)
 
-    # Save to cache
+    # Save to cache (always on CPU for portability)
     try:
-        torch.save(embeddings, cache_path)
+        torch.save(embeddings.cpu(), cache_path)
     except Exception:
         pass  # Cache write failure is non-fatal
 
