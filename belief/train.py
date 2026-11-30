@@ -20,6 +20,7 @@ from torch import Tensor
 from torch.utils.data import DataLoader, Dataset
 
 from belief.encoder import ArgumentEncoder, embed_texts
+from belief.inputs import build_belief_inputs
 from belief.losses import (
     TrainConfig,
     _born_probability_floor,
@@ -36,6 +37,7 @@ from belief.state import (
     stance_probs,
     von_neumann_entropy,
 )
+from belief.checkpoint import save_checkpoint
 from belief._tensor_utils import (
     coherence_l1,
     masked_kl_div,
@@ -57,6 +59,7 @@ class BeliefDataset(Dataset):
     pads K to K_max with a mask, and returns batches of sequences.
 
     Split train/val BY QUESTION (never by sequence) to avoid leakage.
+    Supports both random splits (by seed/val_ratio) and fixed splits (from splits.json).
     """
 
     def __init__(
@@ -71,6 +74,7 @@ class BeliefDataset(Dataset):
         device: torch.device | str = "cpu",
         pair_mode: bool = False,
         init_coherence: float = 0.0,
+        splits_path: str | Path | None = None,
     ):
         """
         Initialize the dataset.
@@ -79,14 +83,16 @@ class BeliefDataset(Dataset):
             data_path: Path to JSONL file.
             encoder: ArgumentEncoder instance (used for embed_dim and K_max).
             K_max: Maximum number of stances (3-5).
-            split: "train" or "val".
-            val_ratio: Fraction of questions to use for validation.
-            seed: Random seed for splitting.
+            split: "train", "val", or "test".
+            val_ratio: Fraction of questions to use for validation (random split mode).
+            seed: Random seed for splitting (random split mode).
             embed_cache_dir: Directory for embedding cache.
             device: Device for tensors.
             pair_mode: If True, returns order pairs instead of single sequences.
             init_coherence: Initial coherence for the density matrix (default 0.0).
                 0.0 = fully mixed state, 1.0 = pure state.
+            splits_path: Optional path to splits.json for fixed train/val/test splits.
+                If provided, uses fixed splits instead of random split.
         """
         self.data_path = Path(data_path)
         self.encoder = encoder
@@ -97,6 +103,7 @@ class BeliefDataset(Dataset):
         self.device = torch.device(device)
         self.pair_mode = pair_mode
         self.init_coherence = init_coherence
+        self.splits_path = Path(splits_path) if splits_path else None
 
         # Load and split data by question
         self.questions = self._load_and_split()
@@ -112,7 +119,7 @@ class BeliefDataset(Dataset):
 
     def _load_and_split(self) -> list[dict[str, Any]]:
         """Load JSONL and split by question ID."""
-        with open(self.data_path, "r") as f:
+        with open(self.data_path, "r", encoding="utf-8") as f:
             lines = [json.loads(line) for line in f]
 
         # Group by question ID
@@ -122,6 +129,11 @@ class BeliefDataset(Dataset):
             if qid not in qid_to_data:
                 qid_to_data[qid] = item
 
+        # If splits_path is provided, use fixed splits
+        if self.splits_path is not None:
+            return self._load_fixed_split(qid_to_data)
+
+        # Otherwise, use random split (original behavior)
         qids = list(qid_to_data.keys())
 
         # Deterministic shuffle
@@ -134,9 +146,41 @@ class BeliefDataset(Dataset):
         n_val = int(len(qids_shuffled) * self.val_ratio)
         if self.split == "train":
             selected_qids = qids_shuffled[n_val:]
-        else:
+        elif self.split == "val":
             selected_qids = qids_shuffled[:n_val]
+        else:
+            raise ValueError(f"Unknown split: {self.split}. Must be 'train' or 'val' in random split mode.")
 
+        return [qid_to_data[qid] for qid in selected_qids]
+
+    def _load_fixed_split(self, qid_to_data: dict[str, dict]) -> list[dict[str, Any]]:
+        """Load questions using fixed splits from splits.json."""
+        with open(self.splits_path, "r", encoding="utf-8") as f:
+            splits = json.load(f)
+
+        # Validate splits
+        if self.split not in splits:
+            raise ValueError(f"Split '{self.split}' not found in {self.splits_path}. Available: {list(splits.keys())}")
+
+        # Check that train/val/test are pairwise disjoint (if all three exist)
+        split_keys = [k for k in ["train", "val", "test"] if k in splits]
+        for i, k1 in enumerate(split_keys):
+            for k2 in split_keys[i+1:]:
+                set1 = set(splits[k1])
+                set2 = set(splits[k2])
+                overlap = set1 & set2
+                if overlap:
+                    raise ValueError(f"Splits '{k1}' and '{k2}' have overlapping qids: {overlap}")
+
+        # Check that every qid in the splits exists in the data
+        all_split_qids = set()
+        for k in split_keys:
+            all_split_qids.update(splits[k])
+        missing = all_split_qids - set(qid_to_data.keys())
+        if missing:
+            raise ValueError(f"The following qids in splits.json do not exist in the data: {missing}")
+
+        selected_qids = splits[self.split]
         return [qid_to_data[qid] for qid in selected_qids]
 
     def _prepare_embeddings(self, cache_dir: str | Path | None):
@@ -215,29 +259,20 @@ class BeliefDataset(Dataset):
         K = len(question["stances"])
         K_max = self.K_max
 
-        # Stance embeddings for this question (K, embed_dim)
-        stance_embs = torch.stack([
-            self.stance_embeddings[self.stance_text_to_idx[s]]
-            for s in question["stances"]
-        ]).to(self.device)  # (K, embed_dim)
-
-        # Pad to K_max
-        if K < K_max:
-            pad_size = K_max - K
-            pad_emb = torch.zeros(pad_size, stance_embs.shape[1], device=self.device)
-            stance_embs = torch.cat([stance_embs, pad_emb], dim=0)
-
-        # Stance mask (True = valid)
-        stance_mask = torch.zeros(K_max, dtype=torch.bool, device=self.device)
-        stance_mask[:K] = True
+        # Use shared build_belief_inputs for train/inference parity
+        rho_0, stance_embs, stance_mask = build_belief_inputs(
+            question=question,
+            encoder=self.encoder,
+            K_max=K_max,
+            init_coherence=self.init_coherence,
+            device=self.device,
+            embed_cache_dir=None,  # Embeddings are pre-computed and cached in dataset
+        )
 
         # Prior probabilities (K,) -> pad to K_max
         prior = torch.tensor(question["prior"], dtype=torch.float32, device=self.device)
         if K < K_max:
             prior = F.pad(prior, (0, K_max - K), value=0.0)
-
-        # Initial state
-        rho_0 = init_state(K_max, prior=prior, coherence=self.init_coherence, device=self.device)  # (K_max, K_max)
 
         # Process arguments in order
         arg_order = sequence["order"]  # list of arg ids
@@ -299,29 +334,20 @@ class BeliefDataset(Dataset):
         K = len(question["stances"])
         K_max = self.K_max
 
-        # Stance embeddings for this question (K, embed_dim)
-        stance_embs = torch.stack([
-            self.stance_embeddings[self.stance_text_to_idx[s]]
-            for s in question["stances"]
-        ]).to(self.device)  # (K, embed_dim)
-
-        # Pad to K_max
-        if K < K_max:
-            pad_size = K_max - K
-            pad_emb = torch.zeros(pad_size, stance_embs.shape[1], device=self.device)
-            stance_embs = torch.cat([stance_embs, pad_emb], dim=0)
-
-        # Stance mask (True = valid)
-        stance_mask = torch.zeros(K_max, dtype=torch.bool, device=self.device)
-        stance_mask[:K] = True
+        # Use shared build_belief_inputs for train/inference parity
+        rho_0, stance_embs, stance_mask = build_belief_inputs(
+            question=question,
+            encoder=self.encoder,
+            K_max=K_max,
+            init_coherence=self.init_coherence,
+            device=self.device,
+            embed_cache_dir=None,
+        )
 
         # Prior probabilities (K,) -> pad to K_max
         prior = torch.tensor(question["prior"], dtype=torch.float32, device=self.device)
         if K < K_max:
             prior = F.pad(prior, (0, K_max - K), value=0.0)
-
-        # Initial state
-        rho_0 = init_state(K_max, prior=prior, coherence=self.init_coherence, device=self.device)  # (K_max, K_max)
 
         # Get sequences A and B
         seq_a_idx = pair["seq_a"]
@@ -1149,7 +1175,10 @@ class CommutativeEncoder(nn.Module):
 
     def __init__(self, embed_dim: int, K_max: int = 5, hidden: int = 256, dropout: float = 0.1):
         super().__init__()
+        self.embed_dim = embed_dim
         self.K_max = K_max
+        self.hidden = hidden
+        self.dropout = dropout
         self.mode = "commutative"
 
         self.mlp = nn.Sequential(
@@ -1209,6 +1238,8 @@ def train(
     config: TrainConfig,
     val_pair_loader: DataLoader | None = None,
     train_pair_loader: DataLoader | None = None,
+    train_qids: list[str] | None = None,
+    val_qids: list[str] | None = None,
 ) -> dict[str, Any]:
     """
     Main training loop.
@@ -1220,6 +1251,8 @@ def train(
         config: TrainConfig.
         val_pair_loader: Optional validation DataLoader for order pairs.
         train_pair_loader: Optional training DataLoader for order pairs.
+        train_qids: List of training question IDs (for checkpoint metadata).
+        val_qids: List of validation question IDs (for checkpoint metadata).
 
     Returns:
         Dict with training history and best metrics.
@@ -1280,13 +1313,28 @@ def train(
     # Save initial model (epoch 0) to handle case where no epoch improves
     # Skip in fair_comparison mode
     if not config.fair_comparison:
-        torch.save({
-            "epoch": -1,
-            "model_state_dict": encoder.state_dict(),
-            "optimizer_state_dict": optimizer.state_dict(),
-            "config": asdict(config),
-            "val_metrics": {},
-        }, checkpoint_dir / "best_model.pt")
+        # Build encoder config for checkpoint
+        enc_config = {
+            "embed_dim": encoder.embed_dim,
+            "K_max": encoder.K_max,
+            "hidden": encoder.hidden,
+            "mode": getattr(encoder, "mode", "soft_projector"),
+            "complex_dtype": str(getattr(encoder, "complex_dtype", torch.complex64)),
+            "dropout": encoder.dropout,
+            "strength_init": getattr(encoder, "strength_init", 0.05),
+            "use_attention": getattr(encoder, "use_attention", False),
+            "num_attention_heads": getattr(encoder, "num_attention_heads", 4),
+        }
+        save_checkpoint(
+            encoder=encoder,
+            optimizer=optimizer,
+            config=config,
+            epoch=-1,
+            val_metrics={},
+            path=checkpoint_dir / "best_model.pt",
+            train_qids=train_qids or [],
+            val_qids=val_qids or [],
+        )
 
     # Set up pair training iterator
     pair_loader_iter = iter(train_pair_loader) if train_pair_loader is not None else None
@@ -1486,13 +1534,16 @@ def train(
                 best_val_loss = composite_loss
                 patience_counter = 0
                 # Save best model
-                torch.save({
-                    "epoch": epoch,
-                    "model_state_dict": encoder.state_dict(),
-                    "optimizer_state_dict": optimizer.state_dict(),
-                    "config": asdict(config),
-                    "val_metrics": val_metrics,
-                }, checkpoint_dir / "best_model.pt")
+                save_checkpoint(
+                    encoder=encoder,
+                    optimizer=optimizer,
+                    config=config,
+                    epoch=epoch,
+                    val_metrics=val_metrics,
+                    path=checkpoint_dir / "best_model.pt",
+                    train_qids=train_qids or [],
+                    val_qids=val_qids or [],
+                )
                 print(f"  -> Saved best model (composite_loss={composite_loss:.4f}, val_final_kl={val_loss:.4f}, order_gap={order_gap:.4f}, order_leak={order_leak:.4f})")
             else:
                 patience_counter += 1
@@ -1694,6 +1745,8 @@ def main():
     parser.add_argument("--order-loss-warmup-epochs", type=int, default=0, help="Ramp order loss weight 0->1 over this many epochs (default 0, off)")
     parser.add_argument("--strength-floor-epochs", type=int, default=0, help="Enforce strength floor for first N epochs (default 0, off)")
     parser.add_argument("--strength-floor-value", type=float, default=0.1, help="Minimum mean strength during floor epochs (default 0.1)")
+    # Phase 6: fixed splits support
+    parser.add_argument("--splits", type=str, default=None, help="Path to splits.json for fixed train/val/test splits (protects test split)")
 
     args = parser.parse_args()
 
@@ -1731,6 +1784,12 @@ def main():
     # Validation split: "val" by default, "train" if --val-on-train for overfit checks
     val_split = "train" if args.val_on_train else "val"
 
+    # Warn if not using fixed splits (test split not protected)
+    if args.splits is None:
+        print("WARNING: No --splits file provided. Using random train/val split by seed.")
+        print("   The test split is NOT protected - test questions may leak into training!")
+        print("   For honest evaluation, create splits with scripts/create_splits.py and pass --splits.")
+
     # Create encoder
     # Need embed_dim from data; we'll load a sample first
     # For now, assume 384 (all-MiniLM-L6-v2)
@@ -1746,14 +1805,26 @@ def main():
 
     # Create datasets
     train_dataset = BeliefDataset(
-        args.data, encoder, K_max=K_max, split="train", seed=args.seed, device=args.device, init_coherence=args.init_coherence
+        args.data, encoder, K_max=K_max, split="train", seed=args.seed, device=args.device,
+        init_coherence=args.init_coherence, splits_path=args.splits
     )
     val_dataset = BeliefDataset(
-        args.data, encoder, K_max=K_max, split=val_split, seed=args.seed, device=args.device, init_coherence=args.init_coherence
+        args.data, encoder, K_max=K_max, split=val_split, seed=args.seed, device=args.device,
+        init_coherence=args.init_coherence, splits_path=args.splits
     )
 
     print(f"Train sequences: {len(train_dataset)}")
     print(f"Val sequences: {len(val_dataset)}")
+
+    # Extract question IDs from datasets for checkpoint metadata
+    # seq_items are (question, sequence) tuples; question_id is in question["qid"]
+    train_qids = [q["qid"] for q, _ in train_dataset.seq_items] if not train_dataset.pair_mode else [q["qid"] for q, _ in train_dataset.pair_items]
+    val_qids = [q["qid"] for q, _ in val_dataset.seq_items] if not val_dataset.pair_mode else [q["qid"] for q, _ in val_dataset.pair_items]
+    # Deduplicate while preserving order
+    train_qids = list(dict.fromkeys(train_qids))
+    val_qids = list(dict.fromkeys(val_qids))
+    print(f"Train question IDs: {train_qids}")
+    print(f"Val question IDs: {val_qids}")
 
     # DataLoaders
     train_loader = DataLoader(
@@ -1774,7 +1845,7 @@ def main():
     # Create pair-mode datasets if order pairs exist in the data
     # Check if any question has order_pairs
     has_order_pairs = False
-    with open(args.data, "r") as f:
+    with open(args.data, "r", encoding="utf-8") as f:
         for line in f:
             item = json.loads(line)
             if item.get("order_pairs"):
@@ -1783,10 +1854,12 @@ def main():
 
     if has_order_pairs:
         train_pair_dataset = BeliefDataset(
-            args.data, encoder, K_max=K_max, split="train", seed=args.seed, device=args.device, pair_mode=True, init_coherence=args.init_coherence
+            args.data, encoder, K_max=K_max, split="train", seed=args.seed, device=args.device,
+            pair_mode=True, init_coherence=args.init_coherence, splits_path=args.splits
         )
         val_pair_dataset = BeliefDataset(
-            args.data, encoder, K_max=K_max, split=val_split, seed=args.seed, device=args.device, pair_mode=True, init_coherence=args.init_coherence
+            args.data, encoder, K_max=K_max, split=val_split, seed=args.seed, device=args.device,
+            pair_mode=True, init_coherence=args.init_coherence, splits_path=args.splits
         )
 
         print(f"Train order pairs: {len(train_pair_dataset)}")
@@ -1811,7 +1884,7 @@ def main():
         val_pair_loader = None
 
     # Train
-    results = train(encoder, train_loader, val_loader, config, val_pair_loader, pair_loader)
+    results = train(encoder, train_loader, val_loader, config, val_pair_loader, pair_loader, train_qids, val_qids)
 
     # Baseline comparison
     if config.run_baseline:
@@ -1831,14 +1904,16 @@ def main():
         print("COMPARISON TABLE")
         print("="*60)
         print(f"Quantum Model:")
-        print(f"  val_final_kl:   {results['final_metrics']['val_final_kl']:.4f}")
+        # final_metrics uses val_final_kl_floored, val_final_kl_raw, val_order_gap, val_order_leak
+        final_kl = results['final_metrics'].get('val_final_kl_floored', results['final_metrics'].get('val_final_kl', 0.0))
+        print(f"  val_final_kl:   {final_kl:.4f}")
         print(f"  val_order_gap:  {results['final_metrics'].get('val_order_gap', 0.0):.4f}")
         print(f"  val_order_leak: {results['final_metrics'].get('val_order_leak', 0.0):.4f}")
         print(f"Commutative Baseline:")
         print(f"  val_final_kl:   {baseline_results['baseline_val_final_kl']:.4f}")
         print(f"  val_order_gap:  {baseline_order_gap:.4f} (expected ~0 by construction)")
         print(f"  val_order_leak: {baseline_order_leak:.4f} (expected ~0 by construction)")
-        if results['final_metrics']['val_final_kl'] < baseline_results['baseline_val_final_kl']:
+        if final_kl < baseline_results['baseline_val_final_kl']:
             print("-> Quantum model BEATS baseline on final KL!")
         else:
             print("-> Quantum model does NOT beat baseline on final KL (valid finding)")

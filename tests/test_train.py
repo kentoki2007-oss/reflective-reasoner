@@ -29,6 +29,7 @@ from belief.train import (
     compute_losses,
     compute_losses_pair,
 )
+from belief.checkpoint import load_encoder
 
 
 # -----------------------------------------------------------------------------
@@ -520,6 +521,57 @@ def test_checkpoint_reload():
             if key in metrics2:
                 diff = abs(metrics1[key] - metrics2[key])
                 assert diff < 1e-4, f"Mismatch in {key}: {metrics1[key]} vs {metrics2[key]}"
+
+
+def test_checkpoint_saved_via_save_checkpoint():
+    """Regression test for Fix 7: checkpoints are saved via save_checkpoint,
+    not raw torch.save. The checkpoint must be loadable by load_encoder
+    and contain train_qids, val_qids, and encoder_config fields."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        data_path = Path(tmpdir) / "test_data.jsonl"
+        synthetic = create_synthetic_data(num_questions=3, sequences_per_question=1)
+        write_jsonl(synthetic, data_path)
+
+        encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+        train_ds = BeliefDataset(str(data_path), encoder, split="train", val_ratio=0.33, seed=42)
+        val_ds = BeliefDataset(str(data_path), encoder, split="val", val_ratio=0.33, seed=42)
+
+        train_loader = DataLoader(train_ds, batch_size=2, collate_fn=collate_fn, shuffle=False)
+        val_loader = DataLoader(val_ds, batch_size=2, collate_fn=collate_fn, shuffle=False)
+
+        config = TrainConfig(
+            device="cpu",
+            epochs=2,
+            batch_size=2,
+            lr=3e-3,
+            checkpoint_dir=str(Path(tmpdir) / "checkpoints"),
+            strength_cap=0.9,
+        )
+
+        # Train for a few epochs (this saves initial and best checkpoints)
+        train(encoder, train_loader, val_loader, config)
+
+        checkpoint_path = Path(config.checkpoint_dir) / "best_model.pt"
+        assert checkpoint_path.exists()
+
+        # Load via load_encoder (which expects save_checkpoint format)
+        encoder2, config2, checkpoint_dict = load_encoder(checkpoint_path, device="cpu")
+
+        # Check required fields are present
+        assert "train_qids" in checkpoint_dict
+        assert "val_qids" in checkpoint_dict
+        assert "encoder_config" in checkpoint_dict
+        assert "config" in checkpoint_dict
+        assert "epoch" in checkpoint_dict
+        assert "model_state_dict" in checkpoint_dict
+
+        # Check train_qids and val_qids are lists
+        assert isinstance(checkpoint_dict["train_qids"], list)
+        assert isinstance(checkpoint_dict["val_qids"], list)
+
+        # encoder2 should be a valid encoder
+        assert encoder2 is not None
+        assert encoder2.K_max == 5
 
 
 def test_reproducibility():
@@ -1058,6 +1110,9 @@ if __name__ == "__main__":
 
     test_checkpoint_reload()
     print("test_checkpoint_reload passed")
+
+    test_checkpoint_saved_via_save_checkpoint()
+    print("test_checkpoint_saved_via_save_checkpoint passed")
 
     test_reproducibility()
     print("test_reproducibility passed")

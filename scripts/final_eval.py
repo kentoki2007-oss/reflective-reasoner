@@ -7,16 +7,20 @@ The test split is NEVER used for hyperparameter selection, checkpoint selection,
 or any other form of model selection.
 
 Usage:
-    python scripts/final_eval.py --model-path results/quantum_fold0_seed0/best.pt --splits data/splits.json --data data/all.jsonl --out results/final_test.json
+    python scripts/final_eval.py --model-path runs/exp1/best_model.pt --splits data/splits.json --data data/all.jsonl --out results/final_test.json
+
+    # With optional baseline comparison
+    python scripts/final_eval.py --model-path runs/exp1/best_model.pt --splits data/splits.json --data data/all.jsonl --out results/final_test.json --baseline-model-path runs/exp1_baseline/best_model.pt
+
+    # Force overwrite existing output
+    python scripts/final_eval.py --model-path runs/exp1/best_model.pt --splits data/splits.json --data data/all.jsonl --out results/final_test.json --force
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
-from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +31,7 @@ from torch.utils.data import DataLoader
 # Add parent directory to path for belief module
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from belief.checkpoint import load_encoder
 from belief.encoder import ArgumentEncoder
 from belief.losses import TrainConfig
 from belief.state import init_state, stance_probs, apply_measurement
@@ -42,7 +47,7 @@ from belief.train import (
 def load_questions(data_path: Path) -> list[dict[str, Any]]:
     """Load all questions from JSONL file."""
     questions = []
-    with open(data_path, "r") as f:
+    with open(data_path, "r", encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if line:
@@ -52,7 +57,7 @@ def load_questions(data_path: Path) -> list[dict[str, Any]]:
 
 def load_splits(splits_path: Path) -> dict[str, Any]:
     """Load splits from JSON file."""
-    with open(splits_path, "r") as f:
+    with open(splits_path, "r", encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -64,28 +69,9 @@ def filter_questions(questions: list[dict], qids: set[str]) -> list[dict]:
 def write_jsonl(questions: list[dict], path: Path):
     """Write questions to JSONL file."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         for q in questions:
             f.write(json.dumps(q) + "\n")
-
-
-def load_model(model_path: Path, mode: str, strength_init: float, init_coherence: float,
-               embed_dim: int = 384, K_max: int = 5, device: str = "cpu"):
-    """Load a trained model from checkpoint."""
-    if mode == "commutative":
-        encoder = CommutativeEncoder(embed_dim, K_max).to(device)
-    else:
-        encoder = ArgumentEncoder(
-            embed_dim=embed_dim,
-            K_max=K_max,
-            mode=mode,
-            strength_init=strength_init,
-        ).to(device)
-
-    checkpoint = torch.load(model_path, map_location=device)
-    encoder.load_state_dict(checkpoint["encoder_state_dict"])
-    encoder.eval()
-    return encoder
 
 
 def evaluate_on_questions(
@@ -141,6 +127,40 @@ def evaluate_on_questions(
     return result
 
 
+def compute_do_nothing_baseline(questions: list[dict]) -> dict[str, float]:
+    """Compute 'predict the prior' baseline metrics."""
+    kls = []
+    for q in questions:
+        prior = np.array(q["prior"])
+        for seq in q.get("sequences", []):
+            final_target = np.array(seq["final_target"])
+            # Pad prior to match final_target length if needed
+            if len(prior) < len(final_target):
+                prior_padded = np.pad(prior, (0, len(final_target) - len(prior)), constant_values=0.0)
+            else:
+                prior_padded = prior[:len(final_target)]
+            kl = np.sum(final_target * np.log((final_target + 1e-8) / (prior_padded + 1e-8)))
+            kls.append(kl)
+
+    return {
+        "final_kl_floored": float(np.mean(kls)) if kls else 0.0,
+        "final_kl_raw": float(np.mean(kls)) if kls else 0.0,
+        "mean_kl_floored": float(np.mean(kls)) if kls else 0.0,
+        "mean_kl_raw": float(np.mean(kls)) if kls else 0.0,
+        "argmax_acc": float("nan"),
+        "neutral_tv": float("nan"),
+        "mean_vn_entropy": float("nan"),
+        "mean_shannon_entropy": float("nan"),
+        "mean_norm_shannon_entropy": float("nan"),
+        "mean_purity": float("nan"),
+        "mean_coherence_l1": float("nan"),
+        "mean_strength": float("nan"),
+        "mean_born": float("nan"),
+        "order_gap": float("nan"),
+        "order_leak": float("nan"),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Final evaluation on test split",
@@ -148,13 +168,17 @@ def main():
         epilog="""
 Examples:
   # Evaluate a single model checkpoint on test split
-  python scripts/final_eval.py --model-path results/quantum_fold0_seed0/best.pt \
+  python scripts/final_eval.py --model-path runs/exp1/best_model.pt \
     --splits data/splits.json --data data/all.jsonl --out results/final_test.json
 
-  # With custom config
-  python scripts/final_eval.py --model-path results/quantum/best.pt \
-    --splits data/splits.json --data data/all.jsonl \
-    --mode soft_projector --strength-init 0.5 --init-coherence 1.0
+  # With optional baseline comparison
+  python scripts/final_eval.py --model-path runs/exp1/best_model.pt \
+    --splits data/splits.json --data data/all.jsonl --out results/final_test.json \
+    --baseline-model-path runs/exp1_baseline/best_model.pt
+
+  # Force overwrite existing output
+  python scripts/final_eval.py --model-path runs/exp1/best_model.pt \
+    --splits data/splits.json --data data/all.jsonl --out results/final_test.json --force
 """
     )
     parser.add_argument("--model-path", type=Path, required=True,
@@ -165,21 +189,18 @@ Examples:
                         help="Path to data/all.jsonl")
     parser.add_argument("--out", type=Path, default=Path("results/final_test.json"),
                         help="Output path for results")
-    parser.add_argument("--mode", type=str, default="soft_projector",
-                        choices=["soft_projector", "full_psd", "commutative"],
-                        help="Encoder mode")
-    parser.add_argument("--strength-init", type=float, default=0.5,
-                        help="Initial strength value")
-    parser.add_argument("--init-coherence", type=float, default=1.0,
-                        help="Initial coherence value")
-    parser.add_argument("--embed-dim", type=int, default=384,
-                        help="Embedding dimension")
+    parser.add_argument("--force", action="store_true",
+                        help="Overwrite existing output file")
+    parser.add_argument("--baseline-model-path", type=Path, default=None,
+                        help="Optional path to commutative baseline checkpoint for comparison")
     parser.add_argument("--device", type=str, default="cpu",
                         help="Device (cpu or cuda)")
     parser.add_argument("--batch-size", type=int, default=16,
                         help="Batch size for evaluation")
     parser.add_argument("--seed", type=int, default=42,
                         help="Random seed")
+    parser.add_argument("--allow-unverified", action="store_true",
+                        help="Bypass data leakage check for experimental checkpoints")
 
     args = parser.parse_args()
 
@@ -193,6 +214,13 @@ Examples:
     if not args.data.exists():
         print(f"Error: Data file not found: {args.data}", file=sys.stderr)
         sys.exit(1)
+    if args.out.exists() and not args.force:
+        print(f"Error: Output file already exists: {args.out}", file=sys.stderr)
+        print("Use --force to overwrite.", file=sys.stderr)
+        sys.exit(1)
+    if args.baseline_model_path and not args.baseline_model_path.exists():
+        print(f"Error: Baseline model checkpoint not found: {args.baseline_model_path}", file=sys.stderr)
+        sys.exit(1)
 
     # Load data and splits
     print(f"Loading data from {args.data}")
@@ -202,7 +230,11 @@ Examples:
     print(f"Loading splits from {args.splits}")
     splits = load_splits(args.splits)
     test_qids = set(splits.get("test", []))
+    train_qids = set(splits.get("train", []))
+    val_qids = set(splits.get("val", []))
     print(f"Test split has {len(test_qids)} questions")
+    print(f"Train split has {len(train_qids)} questions")
+    print(f"Val split has {len(val_qids)} questions")
 
     # Filter test questions
     test_questions = filter_questions(questions, test_qids)
@@ -215,19 +247,64 @@ Examples:
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
 
-    # Load model
+    # Load main model using load_encoder (gets config from checkpoint)
     print(f"Loading model from {args.model_path}")
-    encoder = load_model(
-        args.model_path,
-        args.mode,
-        args.strength_init,
-        args.init_coherence,
-        args.embed_dim,
-        device=args.device,
-    )
+    encoder, checkpoint_config, checkpoint = load_encoder(args.model_path, device=args.device)
 
-    # Create evaluation config
-    config = TrainConfig(
+    # Check for train/test and val/test overlap
+    checkpoint_train_qids = set(checkpoint.get("train_qids", []))
+    checkpoint_val_qids = set(checkpoint.get("val_qids", []))
+
+    overlap_train_test = checkpoint_train_qids & test_qids
+    overlap_val_test = checkpoint_val_qids & test_qids
+
+    if overlap_train_test:
+        if args.allow_unverified:
+            print(f"WARNING: Test split overlaps with training questions from checkpoint: {overlap_train_test}")
+            print("Continuing anyway due to --allow-unverified flag.")
+        else:
+            print(f"ERROR: Test split overlaps with training questions from checkpoint: {overlap_train_test}", file=sys.stderr)
+            print("This indicates data leakage. Aborting.", file=sys.stderr)
+            sys.exit(1)
+    if overlap_val_test:
+        if args.allow_unverified:
+            print(f"WARNING: Test split overlaps with validation questions from checkpoint: {overlap_val_test}")
+            print("Continuing anyway due to --allow-unverified flag.")
+        else:
+            print(f"ERROR: Test split overlaps with validation questions from checkpoint: {overlap_val_test}", file=sys.stderr)
+            print("This indicates data leakage. Aborting.", file=sys.stderr)
+            sys.exit(1)
+
+    if not args.allow_unverified:
+        print("Data leakage check passed: test split is disjoint from checkpoint train/val splits.")
+    else:
+        print("Data leakage check skipped (--allow-unverified flag set).")
+
+    # Extract encoder config from checkpoint
+    enc_config = checkpoint.get("encoder_config", {})
+    checkpoint_mode = enc_config.get("mode", "soft_projector")
+    checkpoint_strength_init = enc_config.get("strength_init", 0.05)
+    checkpoint_init_coherence = checkpoint.get("config", {}).get("init_coherence", 0.0)
+    checkpoint_embed_dim = enc_config.get("embed_dim", 384)
+    checkpoint_K_max = enc_config.get("K_max", 5)
+    checkpoint_use_attention = enc_config.get("use_attention", False)
+
+    print(f"Checkpoint encoder config:")
+    print(f"  mode: {checkpoint_mode}")
+    print(f"  strength_init: {checkpoint_strength_init}")
+    print(f"  init_coherence: {checkpoint_init_coherence}")
+    print(f"  embed_dim: {checkpoint_embed_dim}")
+    print(f"  K_max: {checkpoint_K_max}")
+    print(f"  use_attention: {checkpoint_use_attention}")
+
+    # Verify encoder matches checkpoint config
+    if encoder.mode != checkpoint_mode:
+        print(f"WARNING: Encoder mode mismatch: encoder={encoder.mode}, checkpoint={checkpoint_mode}")
+    if abs(encoder.strength_init - checkpoint_strength_init) > 1e-6:
+        print(f"WARNING: Encoder strength_init mismatch: encoder={encoder.strength_init}, checkpoint={checkpoint_strength_init}")
+
+    # Create evaluation config from checkpoint config
+    eval_config = TrainConfig(
         epochs=1,  # Not used for eval
         batch_size=args.batch_size,
         lr=0.0,
@@ -242,8 +319,8 @@ Examples:
         strength_cap=0.99,
         log_every=1,
         verbose=False,
-        strength_init=args.strength_init,
-        init_coherence=args.init_coherence,
+        strength_init=checkpoint_strength_init,
+        init_coherence=checkpoint_init_coherence,
         step_loss_weight=1.0,
         final_loss_weight=2.0,
         neutral_loss_weight=1.0,
@@ -254,47 +331,124 @@ Examples:
         born_floor=0.05,
     )
 
-    # Evaluate
-    print("Evaluating on test split...")
-    metrics = evaluate_on_questions(encoder, test_questions, config, args.device)
+    # Evaluate main model
+    print("\nEvaluating main model on test split...")
+    main_metrics = evaluate_on_questions(encoder, test_questions, eval_config, args.device)
+
+    # Evaluate baseline model if provided
+    baseline_metrics = None
+    if args.baseline_model_path:
+        print(f"\nLoading baseline model from {args.baseline_model_path}")
+        baseline_encoder, baseline_checkpoint_config, baseline_checkpoint = load_encoder(args.baseline_model_path, device=args.device)
+
+        # Check baseline for data leakage too
+        baseline_train_qids = set(baseline_checkpoint.get("train_qids", []))
+        baseline_val_qids = set(baseline_checkpoint.get("val_qids", []))
+
+        overlap_train_test_baseline = baseline_train_qids & test_qids
+        overlap_val_test_baseline = baseline_val_qids & test_qids
+
+        if overlap_train_test_baseline:
+            if args.allow_unverified:
+                print(f"WARNING: Test split overlaps with baseline training questions: {overlap_train_test_baseline}")
+                print("Continuing anyway due to --allow-unverified flag.")
+            else:
+                print(f"ERROR: Test split overlaps with baseline training questions: {overlap_train_test_baseline}", file=sys.stderr)
+                sys.exit(1)
+        if overlap_val_test_baseline:
+            if args.allow_unverified:
+                print(f"WARNING: Test split overlaps with baseline validation questions: {overlap_val_test_baseline}")
+                print("Continuing anyway due to --allow-unverified flag.")
+            else:
+                print(f"ERROR: Test split overlaps with baseline validation questions: {overlap_val_test_baseline}", file=sys.stderr)
+                sys.exit(1)
+
+        if not args.allow_unverified:
+            print("Baseline data leakage check passed.")
+        else:
+            print("Baseline data leakage check skipped (--allow-unverified flag set).")
+        print(f"\nEvaluating baseline model on test split...")
+        baseline_metrics = evaluate_on_questions(baseline_encoder, test_questions, eval_config, args.device)
+
+    # Compute do-nothing baseline
+    print("\nComputing do-nothing baseline (predict prior)...")
+    do_nothing_metrics = compute_do_nothing_baseline(test_questions)
 
     # Prepare results
     results = {
         "model_path": str(args.model_path),
         "splits_path": str(args.splits),
         "data_path": str(args.data),
-        "config": {
-            "mode": args.mode,
-            "strength_init": args.strength_init,
-            "init_coherence": args.init_coherence,
-            "embed_dim": args.embed_dim,
-            "device": args.device,
-            "batch_size": args.batch_size,
-            "seed": args.seed,
+        "checkpoint_config": {
+            "mode": checkpoint_mode,
+            "strength_init": checkpoint_strength_init,
+            "init_coherence": checkpoint_init_coherence,
+            "embed_dim": checkpoint_embed_dim,
+            "K_max": checkpoint_K_max,
+            "use_attention": checkpoint_use_attention,
         },
-        "test_metrics": metrics,
+        "test_metrics": {
+            "quantum": main_metrics,
+            "baseline": baseline_metrics,
+            "do_nothing": do_nothing_metrics,
+        },
         "n_test_questions": len(test_questions),
         "test_qids": list(test_qids),
+        "data_leakage_check": {
+            "train_test_overlap": list(overlap_train_test),
+            "val_test_overlap": list(overlap_val_test),
+            "passed": len(overlap_train_test) == 0 and len(overlap_val_test) == 0,
+        },
     }
+
+    if baseline_metrics:
+        results["test_metrics"]["comparison"] = {
+            "quantum_vs_baseline_kl_diff": main_metrics["final_kl_floored"] - baseline_metrics["final_kl_floored"],
+            "quantum_vs_do_nothing_kl_diff": main_metrics["final_kl_floored"] - do_nothing_metrics["final_kl_floored"],
+            "baseline_vs_do_nothing_kl_diff": baseline_metrics["final_kl_floored"] - do_nothing_metrics["final_kl_floored"],
+        }
 
     # Save results
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    with open(args.out, "w") as f:
+    with open(args.out, "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2)
 
-    print(f"\nFinal Test Results:")
-    print(f"  Final KL (floored):     {metrics['final_kl_floored']:.4f}")
-    print(f"  Final KL (raw):         {metrics['final_kl_raw']:.4f}")
-    print(f"  Argmax Accuracy:        {metrics['argmax_acc']:.4f}")
-    print(f"  Order Gap:              {metrics['order_gap']:.4f}")
-    print(f"  Order Leak:             {metrics['order_leak']:.4f}")
-    print(f"  Mean Strength:          {metrics['mean_strength']:.4f}")
-    print(f"  Mean Purity:            {metrics['mean_purity']:.4f}")
-    print(f"  Mean Shannon Entropy:   {metrics['mean_shannon_entropy']:.4f}")
+    # Print summary
+    print(f"\n{'='*60}")
+    print("FINAL TEST RESULTS")
+    print(f"{'='*60}")
+    print(f"Test questions: {len(test_questions)}")
+    print(f"Test QIDs: {list(test_qids)}")
+    print(f"\n{'Metric':<30} {'Quantum':>12} {'Baseline':>12} {'Do-Nothing':>12}")
+    print(f"{'-'*30} {'-'*12} {'-'*12} {'-'*12}")
+    metrics_to_show = [
+        ("Final KL (floored)", "final_kl_floored", True),
+        ("Final KL (raw)", "final_kl_raw", True),
+        ("Argmax Acc", "argmax_acc", False),
+        ("Order Gap", "order_gap", False),
+        ("Order Leak", "order_leak", True),
+        ("Mean Strength", "mean_strength", False),
+        ("Mean Purity", "mean_purity", True),
+        ("Mean Shannon Entropy", "mean_shannon_entropy", False),
+    ]
+    for name, key, lower_better in metrics_to_show:
+        q_val = main_metrics[key]
+        b_val = baseline_metrics[key] if baseline_metrics else float("nan")
+        d_val = do_nothing_metrics[key]
+        print(f"{name:<30} {q_val:>12.4f} {b_val:>12.4f} {d_val:>12.4f}")
+
+    if baseline_metrics:
+        kl_diff = main_metrics["final_kl_floored"] - baseline_metrics["final_kl_floored"]
+        print(f"\nQuantum - Baseline KL difference: {kl_diff:+.4f}")
+        if kl_diff < 0:
+            print("-> Quantum model BEATS baseline on final KL!")
+        else:
+            print("-> Quantum model does NOT beat baseline on final KL (valid finding)")
+
     print(f"\nSaved results to {args.out}")
 
-    print("\n⚠️  REMINDER: This test evaluation should be run EXACTLY ONCE.")
-    print("    The test split must NEVER be used for model selection.")
+    print("\nREMINDER: This test evaluation should be run EXACTLY ONCE.")
+    print("The test split must NEVER be used for model selection.")
 
 
 if __name__ == "__main__":
