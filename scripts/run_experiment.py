@@ -54,6 +54,7 @@ from belief.train import (
 class ExperimentConfig:
     """Configuration for the experiment."""
     data_path: str
+    splits_path: str | None = None  # Path to splits.json for fixed train/val/test
     seeds: int = 3
     epochs: int = 150
     cv: str = "loo"  # "split" or "loo"
@@ -67,6 +68,7 @@ class ExperimentConfig:
     verbose: bool = False
     out_dir: str = "results"
     no_early_stop: bool = True  # Default ON for fair comparison
+    metric_source: str = "expressed"  # "expressed" (stance_probs) or "internal" (belief_probs)
 
 
 # -----------------------------------------------------------------------------
@@ -97,12 +99,18 @@ VARIANTS = [
 def load_questions(data_path: str) -> list[dict[str, Any]]:
     """Load all questions from JSONL file."""
     questions = []
-    with open(data_path, "r") as f:
+    with open(data_path, "r", encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if line:
                 questions.append(json.loads(line))
     return questions
+
+
+def load_splits(splits_path: Path) -> dict[str, Any]:
+    """Load splits from JSON file."""
+    with open(splits_path, "r", encoding="utf-8") as f:
+        return json.load(f)
 
 
 def split_questions(questions: list[dict], val_ratio: float, seed: int) -> tuple[list[dict], list[dict]]:
@@ -210,15 +218,21 @@ def train_and_evaluate_variant(
     # Check if there are order pairs
     has_pairs = len(train_dataset) > 0 and len(val_dataset) > 0
 
-    train_loader = DataLoader(train_dataset_seq, batch_size=config.batch_size, shuffle=True,
+    # Adjust batch size to not exceed number of training questions (avoid under-training)
+    n_train_questions = len(set(q["qid"] for q in train_questions))
+    effective_batch_size = min(config.batch_size, max(1, n_train_questions))
+    if effective_batch_size != config.batch_size:
+        print(f"  Adjusted batch size from {config.batch_size} to {effective_batch_size} (n_train_questions={n_train_questions})")
+
+    train_loader = DataLoader(train_dataset_seq, batch_size=effective_batch_size, shuffle=True,
                               collate_fn=collate_fn, num_workers=0)
-    val_loader = DataLoader(val_dataset_seq, batch_size=config.batch_size, shuffle=False,
+    val_loader = DataLoader(val_dataset_seq, batch_size=effective_batch_size, shuffle=False,
                             collate_fn=collate_fn, num_workers=0)
 
     if has_pairs:
-        train_pair_loader = DataLoader(train_dataset, batch_size=config.batch_size, shuffle=True,
+        train_pair_loader = DataLoader(train_dataset, batch_size=effective_batch_size, shuffle=True,
                                        collate_fn=collate_pair_fn, num_workers=0)
-        val_pair_loader = DataLoader(val_dataset, batch_size=config.batch_size, shuffle=False,
+        val_pair_loader = DataLoader(val_dataset, batch_size=effective_batch_size, shuffle=False,
                                      collate_fn=collate_pair_fn, num_workers=0)
     else:
         train_pair_loader = None
@@ -365,6 +379,17 @@ def run_experiment(config: ExperimentConfig) -> dict[str, Any]:
     print(f"Loading data from {config.data_path}")
     questions = load_questions(config.data_path)
     print(f"Loaded {len(questions)} questions")
+
+    # Load splits if provided
+    test_qids = set()
+    if config.splits_path:
+        print(f"Loading splits from {config.splits_path}")
+        splits = load_splits(Path(config.splits_path))
+        test_qids = set(splits.get("test", []))
+        train_val_qids = set(splits.get("train", [])) | set(splits.get("val", []))
+        # Filter questions to only train+val for cross-validation
+        questions = [q for q in questions if q["qid"] in train_val_qids]
+        print(f"Using train+val for CV: {len(questions)} questions (test split has {len(test_qids)} questions, kept untouched)")
 
     # Generate folds
     if config.cv == "loo":
@@ -828,12 +853,13 @@ def save_plots(results: dict[str, Any], out_dir: Path):
 def main():
     parser = argparse.ArgumentParser(description="Run generalization experiment")
     parser.add_argument("--data", type=str, required=True, help="Path to JSONL data file")
+    parser.add_argument("--splits", type=str, default=None, help="Path to splits.json for fixed train/val/test (test kept untouched)")
     parser.add_argument("--seeds", type=int, default=3, help="Number of seeds for split CV (default 3)")
     parser.add_argument("--epochs", type=int, default=150, help="Training epochs (default 150)")
     parser.add_argument("--cv", type=str, default="loo", choices=["split", "loo"],
                         help="Cross-validation method: split or loo (default loo)")
     parser.add_argument("--val-ratio", type=float, default=0.2, help="Validation ratio for split CV (default 0.2)")
-    parser.add_argument("--batch-size", type=int, default=16, help="Batch size (default 16)")
+    parser.add_argument("--batch-size", type=int, default=16, help="Batch size (default 16, will be capped at n_train_questions)")
     parser.add_argument("--lr", type=float, default=3e-3, help="Learning rate (default 3e-3)")
     parser.add_argument("--device", type=str, default="cpu", help="Device (default cpu)")
     parser.add_argument("--patience", type=int, default=0, help="Early stopping patience, 0=off (default 0)")
@@ -841,6 +867,8 @@ def main():
     parser.add_argument("--verbose", action="store_true", help="Print per-step logs")
     parser.add_argument("--out", type=str, default="results", help="Output directory (default results)")
     parser.add_argument("--no-early-stop", action="store_true", default=True, help="Disable early stopping (default ON)")
+    parser.add_argument("--metric-source", type=str, default="expressed", choices=["expressed", "internal"],
+                        help="Metric source: 'expressed' uses stance_probs (what LM says), 'internal' uses belief_probs (internal belief state). PlainLM has no internal state so falls back to expressed. (default expressed)")
 
     args = parser.parse_args()
 
@@ -851,6 +879,7 @@ def main():
 
     config = ExperimentConfig(
         data_path=args.data,
+        splits_path=args.splits,
         seeds=args.seeds,
         epochs=args.epochs,
         cv=args.cv,
@@ -863,6 +892,7 @@ def main():
         verbose=args.verbose,
         out_dir=args.out,
         no_early_stop=args.no_early_stop,
+        metric_source=args.metric_source,
     )
 
     # Run experiment

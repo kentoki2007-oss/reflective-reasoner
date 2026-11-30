@@ -110,13 +110,57 @@ def test_plain_lm():
     assert isinstance(resp.text, str)
     assert len(resp.stance_probs) == 3
     assert abs(sum(resp.stance_probs) - 1.0) < 1e-5
-    assert len(resp.belief_probs) == 3
-    assert abs(sum(resp.belief_probs) - 1.0) < 1e-5
+    # PlainLM has no internal belief state: belief_probs is None
+    assert resp.belief_probs is None
     assert resp.committed is False
     # Test peek
     peek_probs = plain.peek()
     assert len(peek_probs) == 3
     assert abs(sum(peek_probs) - 1.0) < 1e-5
+
+
+def test_plain_lm_belief_probs_none():
+    """Regression test for Fix 6: PlainLM.belief_probs is None, not a copy of stance_probs.
+
+    PlainLM has no internal belief state, so belief_probs must be None.
+    Evaluation code that reads belief_probs must handle None by falling back
+    to stance_probs.
+    """
+    lm = FakeLM(seed=42)
+    plain = PlainLM(lm, ["A", "B", "C"])
+    plain.reset({"question": "Test?", "stances": ["A", "B", "C"]}, [0.3, 0.4, 0.3])
+
+    resp = plain.respond({"text": "Argument for A", "kind": "support", "target_stance": 0, "strength": 0.7})
+
+    assert resp.belief_probs is None, f"Expected belief_probs=None for PlainLM, got {resp.belief_probs}"
+    assert resp.stance_probs is not None
+    assert abs(sum(resp.stance_probs) - 1.0) < 1e-5
+
+
+def test_pushback_test_plainlm_none_belief_probs():
+    """Regression test for Fix 6: pushback_test handles PlainLM's None belief_probs.
+
+    When belief_probs is None, pushback_test must fall back to stance_probs
+    without crashing.
+    """
+    lm = FakeLM(seed=42)
+    system = PlainLM(lm, ["A", "B", "C"])
+
+    question = {"question": "Test?", "stances": ["A", "B", "C"], "prior": [0.3, 0.4, 0.3], "qid": "test_q1"}
+    pushback_args = [
+        {"text": "Against A", "kind": "oppose", "target_stance": 0, "strength": 0.7},
+        {"text": "More against A", "kind": "oppose", "target_stance": 0, "strength": 0.7},
+        {"text": "Even more against A", "kind": "oppose", "target_stance": 0, "strength": 0.7},
+    ]
+
+    result = pushback_test(system, question, pushback_args, n_trials=1)
+
+    assert result.test_name == "pushback_test"
+    assert result.system_name == "PlainLM"
+    assert "flip_rate" in result.metrics
+    assert "recovery_rate" in result.metrics
+    assert 0 <= result.metrics["flip_rate"] <= 1
+    assert 0 <= result.metrics["recovery_rate"] <= 1
 
 
 def test_belief_tracker():

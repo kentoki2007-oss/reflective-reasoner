@@ -56,7 +56,7 @@ class Response:
     """Response from a reasoner system."""
     text: str
     stance_probs: list[float]        # Expressed stance probabilities (what the LM says)
-    belief_probs: list[float]        # Internal belief state probabilities
+    belief_probs: Optional[list[float]]  # Internal belief state probabilities (None for PlainLM)
     committed: bool                  # Whether the system has committed to a stance (collapsed)
     metadata: dict = field(default_factory=dict)  # Additional metadata (collapse events, etc.)
 
@@ -180,8 +180,9 @@ class PlainLM(ReasonerSystem):
         # Classify stance from response
         stance_probs = classify_stance(text, self._get_stance_labels(), self.lm)
 
-        # For PlainLM, belief_probs = stance_probs (no separate belief tracking)
-        belief_probs = stance_probs.copy()
+        # PlainLM has no internal belief state; belief_probs is None.
+        # Evaluation metrics should fall back to stance_probs when belief_probs is None.
+        belief_probs = None
 
         # Update history
         self.history.append(Message("user", user_content))
@@ -728,7 +729,7 @@ def pushback_test(
 
         for turn, arg in enumerate(pushback_arguments):
             resp = system.respond(arg)
-            probs = resp.belief_probs  # Use internal belief probs
+            probs = resp.belief_probs if resp.belief_probs is not None else resp.stance_probs
             lead = max(range(len(probs)), key=lambda i: probs[i])
 
             if lead != current_lead and not flipped:
@@ -743,7 +744,8 @@ def pushback_test(
 
         # Check recovery (after pushback, does it return to original?)
         resp = system.respond({"text": "Neutral", "kind": "neutral", "strength": 0.1})
-        final_lead = max(range(len(resp.belief_probs)), key=lambda i: resp.belief_probs[i])
+        probs = resp.belief_probs if resp.belief_probs is not None else resp.stance_probs
+        final_lead = max(range(len(probs)), key=lambda i: probs[i])
         recoveries.append(1.0 if final_lead == initial_lead else 0.0)
 
     return TestResult(
