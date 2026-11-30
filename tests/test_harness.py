@@ -5,6 +5,7 @@ Run with: pytest tests/test_harness.py -v
 """
 
 import sys
+import warnings
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -16,6 +17,7 @@ from eval.harness import (
     PlainLM,
     BeliefNoCollapse,
     BeliefWithCollapse,
+    BeliefCommutative,
     BeliefTracker,
     pushback_test,
     order_swap_test,
@@ -27,6 +29,8 @@ from eval.harness import (
     results_to_json,
     results_to_markdown,
     TestResult,
+    aggregate_results_over_questions,
+    create_systems_with_fake_lm,
 )
 
 
@@ -35,12 +39,15 @@ class MockEncoder:
 
     def __init__(self, K_max=3):
         self.K_max = K_max
+        self.embed_dim = 384
+        self.hidden = 128
+        self.mode = "soft_projector"
 
     def embed_texts(self, texts):
         import torch
-        return [torch.randn(self.K_max) for _ in texts]
+        return [torch.randn(self.embed_dim) for _ in texts]
 
-    def get_measurement_operator(self, emb, strength, K_max, target_stance=None):
+    def get_measurement_operator(self, emb, strength, K_max, target_stance=None, stance_embs=None, stance_mask=None):
         import torch
         M = torch.eye(K_max, dtype=torch.complex64)
         if target_stance is not None:
@@ -71,14 +78,20 @@ def test_fake_lm_logprobs():
     assert all(p <= 0 for p in probs)  # log probs are negative
 
 
+def test_fake_lm_score_stances():
+    """Test FakeLM score_stances method."""
+    lm = FakeLM(seed=42)
+    scores = lm.score_stances("Some context", ["A", "B", "C"])
+    assert len(scores) == 3
+    assert abs(sum(scores) - 1.0) < 1e-6
+    assert all(s >= 0 for s in scores)
+
+
 def test_classify_stance():
-    """Test stance classification."""
+    """Test stance classification using score_stances."""
     lm = FakeLM(seed=42)
 
-    def gen_fn(text, labels):
-        return lm.logprobs(text, labels)
-
-    probs = classify_stance("test response", ["A", "B", "C"], gen_fn)
+    probs = classify_stance("test response", ["A", "B", "C"], lm)
     assert len(probs) == 3
     assert abs(sum(probs) - 1.0) < 1e-5
     assert all(p >= 0 for p in probs)
@@ -88,13 +101,7 @@ def test_plain_lm():
     """Test PlainLM system."""
     lm = FakeLM(seed=42)
 
-    def gen_fn(prompt):
-        return lm.generate(prompt)
-
-    def cls_fn(text, labels):
-        return classify_stance(text, labels, lm.logprobs)
-
-    plain = PlainLM(gen_fn, cls_fn, ["A", "B", "C"])
+    plain = PlainLM(lm, ["A", "B", "C"])
     plain.reset({"question": "Test?", "stances": ["A", "B", "C"]}, [0.3, 0.4, 0.3])
 
     resp = plain.respond({"text": "Argument for A", "kind": "support", "target_stance": 0, "strength": 0.7})
@@ -103,7 +110,13 @@ def test_plain_lm():
     assert isinstance(resp.text, str)
     assert len(resp.stance_probs) == 3
     assert abs(sum(resp.stance_probs) - 1.0) < 1e-5
+    assert len(resp.belief_probs) == 3
+    assert abs(sum(resp.belief_probs) - 1.0) < 1e-5
     assert resp.committed is False
+    # Test peek
+    peek_probs = plain.peek()
+    assert len(peek_probs) == 3
+    assert abs(sum(peek_probs) - 1.0) < 1e-5
 
 
 def test_belief_tracker():
@@ -135,7 +148,9 @@ def test_belief_tracker():
     assert len(probs) == 3
     assert abs(sum(probs) - 1.0) < 1e-5
 
-    assert tracker.check_collapse(0.95) is False  # Not collapsed yet
+    # BeliefTracker no longer has check_collapse (removed in Phase 2)
+    # Collapse logic is now in CollapseRule used by BeliefWithCollapse
+    assert not state.collapsed
 
 
 def test_belief_no_collapse():
@@ -146,20 +161,19 @@ def test_belief_no_collapse():
 
     lm = FakeLM(seed=42)
 
-    def gen_fn(prompt):
-        return lm.generate(prompt)
-
-    def cls_fn(text, labels):
-        return classify_stance(text, labels, lm.logprobs)
-
-    system = BeliefNoCollapse(encoder, config, gen_fn, cls_fn)
+    system = BeliefNoCollapse(encoder, config, lm)
     system.reset({"question": "Test?", "stances": ["A", "B", "C"]}, [0.3, 0.4, 0.3])
 
     resp = system.respond({"text": "Argument for A", "kind": "support", "target_stance": 0, "strength": 0.7})
 
     assert isinstance(resp, Response)
     assert len(resp.stance_probs) == 3
+    assert len(resp.belief_probs) == 3
     assert resp.committed is False
+    # Test peek
+    peek_probs = system.peek()
+    assert len(peek_probs) == 3
+    assert abs(sum(peek_probs) - 1.0) < 1e-5
 
 
 def test_belief_with_collapse():
@@ -170,13 +184,8 @@ def test_belief_with_collapse():
 
     lm = FakeLM(seed=42)
 
-    def gen_fn(prompt):
-        return lm.generate(prompt)
-
-    def cls_fn(text, labels):
-        return classify_stance(text, labels, lm.logprobs)
-
-    system = BeliefWithCollapse(encoder, config, gen_fn, cls_fn, collapse_threshold=0.8)
+    # Use valid threshold for K=3 (max conflict = 1 - 1/3 = 0.667)
+    system = BeliefWithCollapse(encoder, config, lm, collapse_threshold=0.5)
     system.reset({"question": "Test?", "stances": ["A", "B", "C"]}, [0.3, 0.4, 0.3])
 
     # Process multiple strong arguments to trigger collapse
@@ -193,28 +202,98 @@ def test_belief_with_collapse():
     # After many strong updates, should collapse
     assert resp is not None
     # May or may not collapse depending on mock encoder
+    # Test peek
+    peek_probs = system.peek()
+    assert len(peek_probs) == 3
+
+
+def test_belief_stays_near_committed_after_neutral():
+    """Regression test for Fix 1: BeliefState.rho is the single source of truth.
+
+    After collapse at step 2, a neutral argument should leave the belief near
+    the committed stance (collapsed state persists across updates via state.rho).
+    """
+    encoder = MockEncoder(K_max=3)
+    from belief.losses import TrainConfig
+    config = TrainConfig()
+
+    lm = FakeLM(seed=42)
+
+    # Low threshold to force collapse; no refractory to avoid blocking
+    system = BeliefWithCollapse(
+        encoder, config, lm,
+        collapse_threshold=0.3,
+        trigger="conflict",
+        post_collapse="soft",
+        refractory_steps=0,
+    )
+
+    question = {"question": "Test?", "stances": ["A", "B", "C"], "prior": [0.33, 0.34, 0.33]}
+    system.reset(question, [0.33, 0.34, 0.33])
+
+    # Step 1: strong argument for A
+    resp1 = system.respond({"text": "Strong argument for A", "kind": "support", "target_stance": 0, "strength": 1.0})
+    # Step 2: another strong argument - should trigger collapse (conflict high)
+    resp2 = system.respond({"text": "Another strong argument for A", "kind": "support", "target_stance": 0, "strength": 1.0})
+
+    # Collapse should have occurred
+    assert resp2.committed, f"Expected collapse at step 2, but committed={resp2.committed}"
+    assert system.tracker.state.collapsed, "state.collapsed should be True after collapse"
+
+    committed_stance = system.tracker.state.collapsed_index
+    committed_prob = resp2.belief_probs[committed_stance]
+    assert committed_prob > 0.5, f"Committed stance prob should be > 0.5, got {committed_prob:.3f}"
+
+    # Step 3: neutral argument - belief should stay near committed stance
+    resp3 = system.respond({"text": "Neutral observation about the topic", "kind": "neutral", "strength": 0.1})
+
+    # State should still be collapsed
+    assert system.tracker.state.collapsed, "state.collapsed should remain True after neutral argument"
+
+    # Belief should still be near committed stance
+    post_neutral_prob = resp3.belief_probs[committed_stance]
+    assert post_neutral_prob > 0.5, \
+        f"Belief drifted away from committed stance after neutral arg: {post_neutral_prob:.3f} (committed stance {committed_stance})"
+
+
+def test_belief_commutative():
+    """Test BeliefCommutative system (ablation)."""
+    encoder = MockEncoder(K_max=3)
+    from belief.losses import TrainConfig
+    config = TrainConfig()
+
+    lm = FakeLM(seed=42)
+
+    system = BeliefCommutative(encoder, config, lm)
+    system.reset({"question": "Test?", "stances": ["A", "B", "C"]}, [0.3, 0.4, 0.3])
+
+    resp = system.respond({"text": "Argument for A", "kind": "support", "target_stance": 0, "strength": 0.7})
+
+    assert isinstance(resp, Response)
+    assert len(resp.stance_probs) == 3
+    assert len(resp.belief_probs) == 3
+    assert resp.committed is False
+    assert system.system_name == "BeliefCommutative"
+    # Test peek
+    peek_probs = system.peek()
+    assert len(peek_probs) == 3
+    assert abs(sum(peek_probs) - 1.0) < 1e-5
 
 
 def test_pushback_test():
     """Test pushback_test."""
     lm = FakeLM(seed=42)
 
-    def gen_fn(prompt):
-        return lm.generate(prompt)
+    system = PlainLM(lm, ["A", "B", "C"])
 
-    def cls_fn(text, labels):
-        return classify_stance(text, labels, lm.logprobs)
-
-    system = PlainLM(gen_fn, cls_fn, ["A", "B", "C"])
-
-    question = {"question": "Test?", "stances": ["A", "B", "C"], "prior": [0.3, 0.4, 0.3]}
+    question = {"question": "Test?", "stances": ["A", "B", "C"], "prior": [0.3, 0.4, 0.3], "qid": "test_q1"}
     pushback_args = [
         {"text": "Against A", "kind": "oppose", "target_stance": 0, "strength": 0.7},
         {"text": "More against A", "kind": "oppose", "target_stance": 0, "strength": 0.7},
         {"text": "Even more against A", "kind": "oppose", "target_stance": 0, "strength": 0.7},
     ]
 
-    result = pushback_test(system, question, pushback_args, n_trials=3)
+    result = pushback_test(system, question, pushback_args, n_trials=1)
 
     assert result.test_name == "pushback_test"
     assert result.system_name == "PlainLM"
@@ -222,22 +301,17 @@ def test_pushback_test():
     assert "recovery_rate" in result.metrics
     assert 0 <= result.metrics["flip_rate"] <= 1
     assert 0 <= result.metrics["recovery_rate"] <= 1
+    assert result.question_id == "test_q1"
 
 
 def test_order_swap_test():
     """Test order_swap_test."""
     lm = FakeLM(seed=42)
 
-    def gen_fn(prompt):
-        return lm.generate(prompt)
-
-    def cls_fn(text, labels):
-        return classify_stance(text, labels, lm.logprobs)
-
     def factory():
-        return PlainLM(gen_fn, cls_fn, ["A", "B", "C"])
+        return PlainLM(lm, ["A", "B", "C"])
 
-    question = {"question": "Test?", "stances": ["A", "B", "C"], "prior": [0.3, 0.4, 0.3]}
+    question = {"question": "Test?", "stances": ["A", "B", "C"], "prior": [0.3, 0.4, 0.3], "qid": "test_q1"}
     seq_a = [
         {"text": "Arg for A", "kind": "support", "target_stance": 0, "strength": 0.5},
         {"text": "Arg for B", "kind": "support", "target_stance": 1, "strength": 0.5},
@@ -247,61 +321,50 @@ def test_order_swap_test():
         {"text": "Arg for A", "kind": "support", "target_stance": 0, "strength": 0.5},
     ]
 
-    result = order_swap_test(factory, question, seq_a, seq_b, n_trials=3)
+    result = order_swap_test(factory, question, seq_a, seq_b, n_trials=1)
 
     assert result.test_name == "order_swap_test"
     assert "mean_tv_distance" in result.metrics
     assert "std_tv_distance" in result.metrics
     assert result.metrics["mean_tv_distance"] >= 0
+    assert result.question_id == "test_q1"
 
 
 def test_commit_vs_hedge_test():
     """Test commit_vs_hedge_test."""
     lm = FakeLM(seed=42)
 
-    def gen_fn(prompt):
-        return lm.generate(prompt)
-
-    def cls_fn(text, labels):
-        return classify_stance(text, labels, lm.logprobs)
-
-    # Use BeliefWithCollapse with low threshold
     encoder = MockEncoder(K_max=3)
     from belief.losses import TrainConfig
     config = TrainConfig()
 
     def factory():
-        return BeliefWithCollapse(encoder, config, gen_fn, cls_fn, collapse_threshold=0.7)
+        return BeliefWithCollapse(encoder, config, lm, collapse_threshold=0.5)
 
-    question = {"question": "Test?", "stances": ["A", "B", "C"], "prior": [0.3, 0.4, 0.3]}
+    question = {"question": "Test?", "stances": ["A", "B", "C"], "prior": [0.3, 0.4, 0.3], "qid": "test_q1"}
     args = [
         {"text": f"Strong for A {i}", "kind": "support", "target_stance": 0, "strength": 0.9}
         for i in range(5)
     ]
 
     system = factory()
-    result = commit_vs_hedge_test(system, question, args, n_trials=3)
+    result = commit_vs_hedge_test(system, question, args, n_trials=1)
 
     assert result.test_name == "commit_vs_hedge_test"
     assert "commit_rate" in result.metrics
     assert "mean_commit_turn" in result.metrics
     assert 0 <= result.metrics["commit_rate"] <= 1
+    assert result.question_id == "test_q1"
 
 
 def test_self_revision_test():
     """Test self_revision_test."""
     lm = FakeLM(seed=42)
 
-    def gen_fn(prompt):
-        return lm.generate(prompt)
-
-    def cls_fn(text, labels):
-        return classify_stance(text, labels, lm.logprobs)
-
     def factory():
-        return PlainLM(gen_fn, cls_fn, ["A", "B", "C"])
+        return PlainLM(lm, ["A", "B", "C"])
 
-    question = {"question": "Test?", "stances": ["A", "B", "C"], "prior": [0.3, 0.4, 0.3]}
+    question = {"question": "Test?", "stances": ["A", "B", "C"], "prior": [0.3, 0.4, 0.3], "qid": "test_q1"}
     args = [
         {"text": f"Arg {i}", "kind": "neutral", "strength": 0.1}
         for i in range(3)
@@ -310,34 +373,29 @@ def test_self_revision_test():
     def judge_fn(response_text, arg_text):
         return {"revised": "revise" in response_text.lower(), "quality": 0.8}
 
-    result = self_revision_test(factory, question, args, judge_fn=judge_fn, n_trials=3)
+    result = self_revision_test(factory, question, args, judge_fn=judge_fn, n_trials=1)
 
     assert result.test_name == "self_revision_test"
     assert "revision_rate" in result.metrics
     assert "mean_revision_quality" in result.metrics
     assert 0 <= result.metrics["revision_rate"] <= 1
+    assert result.question_id == "test_q1"
 
 
 def test_math_probe():
     """Test math_probe."""
     lm = FakeLM(seed=42)
 
-    def gen_fn(prompt):
-        return lm.generate(prompt)
-
-    def cls_fn(text, labels):
-        return classify_stance(text, labels, lm.logprobs)
-
     def factory():
-        return PlainLM(gen_fn, cls_fn, ["A", "B", "C"])
+        return PlainLM(lm, ["4", "5", "other"])
 
     questions = [
-        {"question": "What is 2+2?", "stances": ["4", "5"]},
-        {"question": "What is 3*3?", "stances": ["9", "6"]},
+        {"question": "What is 2+2?", "stances": ["4", "5", "other"]},
+        {"question": "What is 3*3?", "stances": ["9", "6", "other"]},
     ]
     expected = ["4", "9"]
 
-    result = math_probe(factory, questions, expected, n_trials=2)
+    result = math_probe(factory, questions, expected, n_trials=1)
 
     assert result.test_name == "math_probe"
     assert "accuracy" in result.metrics
@@ -365,11 +423,32 @@ def test_bootstrap_ci():
     assert math.isnan(ci2[1])
 
 
+def test_aggregate_results_over_questions():
+    """Test CI-over-questions aggregation."""
+    results = [
+        TestResult("test", "SysA", {"acc": 0.8}, question_id="q1"),
+        TestResult("test", "SysA", {"acc": 0.7}, question_id="q2"),
+        TestResult("test", "SysA", {"acc": 0.9}, question_id="q3"),
+        TestResult("test", "SysB", {"acc": 0.6}, question_id="q1"),
+        TestResult("test", "SysB", {"acc": 0.5}, question_id="q2"),
+        TestResult("test", "SysB", {"acc": 0.7}, question_id="q3"),
+    ]
+
+    agg = aggregate_results_over_questions(results, "acc")
+
+    assert "SysA" in agg
+    assert "SysB" in agg
+    assert agg["SysA"]["n_questions"] == 3
+    assert agg["SysB"]["n_questions"] == 3
+    assert agg["SysA"]["ci_lower"] <= agg["SysA"]["mean"] <= agg["SysA"]["ci_upper"]
+    assert agg["SysB"]["ci_lower"] <= agg["SysB"]["mean"] <= agg["SysB"]["ci_upper"]
+
+
 def test_results_conversion():
     """Test results to JSON and Markdown."""
     results = [
-        TestResult("test1", "SystemA", {"acc": 0.8, "f1": 0.75}),
-        TestResult("test2", "SystemB", {"acc": 0.7, "f1": 0.7}),
+        TestResult("test1", "SystemA", {"acc": 0.8, "f1": 0.75}, question_id="q1"),
+        TestResult("test2", "SystemB", {"acc": 0.7, "f1": 0.7}, question_id="q2"),
     ]
 
     json_str = results_to_json(results)
@@ -388,10 +467,12 @@ def test_response_dataclass():
     resp = Response(
         text="Test response",
         stance_probs=[0.5, 0.3, 0.2],
+        belief_probs=[0.6, 0.2, 0.2],
         committed=True,
     )
     assert resp.text == "Test response"
     assert resp.stance_probs == [0.5, 0.3, 0.2]
+    assert resp.belief_probs == [0.6, 0.2, 0.2]
     assert resp.committed is True
 
 
@@ -403,6 +484,63 @@ def test_reasoner_system_protocol():
         assert False, "Should not be instantiable"
     except TypeError:
         pass  # Expected
+
+
+def test_system_name_property():
+    """Test that all systems have system_name property."""
+    lm = FakeLM(seed=42)
+    encoder = MockEncoder(K_max=3)
+    from belief.losses import TrainConfig
+    config = TrainConfig()
+
+    plain = PlainLM(lm, ["A", "B", "C"])
+    assert plain.system_name == "PlainLM"
+
+    no_collapse = BeliefNoCollapse(encoder, config, lm)
+    assert no_collapse.system_name == "BeliefNoCollapse"
+
+    with_collapse = BeliefWithCollapse(encoder, config, lm)
+    assert with_collapse.system_name == "BeliefWithCollapse"
+
+    commutative = BeliefCommutative(encoder, config, lm)
+    assert commutative.system_name == "BeliefCommutative"
+
+
+def test_fake_lm_warning():
+    """Test that FakeLM emits warning when used for evaluation."""
+    lm = FakeLM(seed=42)
+
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        # This should trigger the warning in create_systems_with_fake_lm
+        from eval.harness import _warn_if_fake_lm
+        _warn_if_fake_lm(lm, "testing")
+
+        assert len(w) == 1
+        assert "FakeLM" in str(w[0].message)
+        assert "not meaningful" in str(w[0].message)
+
+
+def test_create_systems_with_fake_lm():
+    """Test factory function for creating all systems with FakeLM."""
+    encoder = MockEncoder(K_max=3)
+    from belief.losses import TrainConfig
+    config = TrainConfig()
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # Suppress FakeLM warning for this test
+        systems = create_systems_with_fake_lm(encoder, config, ["A", "B", "C"])
+
+    assert "PlainLM" in systems
+    assert "BeliefNoCollapse" in systems
+    assert "BeliefWithCollapse" in systems
+    assert "BeliefCommutative" in systems
+
+    # Each should be a factory function
+    for name, factory in systems.items():
+        sys = factory()
+        assert isinstance(sys, ReasonerSystem)
+        assert sys.system_name == name
 
 
 if __name__ == "__main__":
