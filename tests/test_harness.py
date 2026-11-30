@@ -256,6 +256,40 @@ def test_belief_stays_near_committed_after_neutral():
         f"Belief drifted away from committed stance after neutral arg: {post_neutral_prob:.3f} (committed stance {committed_stance})"
 
 
+def test_belief_tracker_uses_config_init_coherence():
+    """Regression test for Fix 2: BeliefTracker.reset uses config.init_coherence,
+    not hardcoded 0.0. With init_coherence=0.5, rho_0 should have higher purity
+    than the incoherent (coherence=0.0) case."""
+    from belief.losses import TrainConfig
+    from belief._tensor_utils import purity
+
+    encoder = MockEncoder(K_max=3)
+
+    # Config with init_coherence=0.5
+    config_coherent = TrainConfig(init_coherence=0.5)
+    tracker_coherent = BeliefTracker(encoder, config_coherent)
+    tracker_coherent.reset(
+        {"question": "Test?", "stances": ["A", "B", "C"]}, [0.33, 0.34, 0.33]
+    )
+    p_coherent = purity(tracker_coherent.state.rho).item()
+
+    # Config with init_coherence=0.0 (incoherent)
+    config_incoherent = TrainConfig(init_coherence=0.0)
+    tracker_incoherent = BeliefTracker(encoder, config_incoherent)
+    tracker_incoherent.reset(
+        {"question": "Test?", "stances": ["A", "B", "C"]}, [0.33, 0.34, 0.33]
+    )
+    p_incoherent = purity(tracker_incoherent.state.rho).item()
+
+    # Coherent state should have higher purity than incoherent state
+    assert p_coherent > p_incoherent, \
+        f"Expected coherent purity ({p_coherent:.3f}) > incoherent purity ({p_incoherent:.3f})"
+
+    # With coherence=0.5, purity should be ~0.5 for this prior
+    assert abs(p_coherent - 0.5) < 0.05, \
+        f"Expected coherence=0.5 purity ~0.5, got {p_coherent:.3f}"
+
+
 def test_belief_commutative():
     """Test BeliefCommutative system (ablation)."""
     encoder = MockEncoder(K_max=3)
