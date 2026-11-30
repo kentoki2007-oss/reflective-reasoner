@@ -290,6 +290,33 @@ def test_belief_tracker_uses_config_init_coherence():
         f"Expected coherence=0.5 purity ~0.5, got {p_coherent:.3f}"
 
 
+def test_belief_tracker_rho_detached():
+    """Regression test for Fix 4: BeliefTracker.process_argument detaches rho.
+
+    After process_argument, state.rho should not require gradients
+    (inference runs under torch.no_grad with explicit detach).
+    """
+    encoder = MockEncoder(K_max=3)
+    from belief.losses import TrainConfig
+    config = TrainConfig()
+
+    tracker = BeliefTracker(encoder, config)
+    tracker.reset(
+        {"question": "Test?", "stances": ["A", "B", "C"]}, [0.3, 0.4, 0.3]
+    )
+
+    tracker.process_argument({
+        "text": "Argument for A",
+        "kind": "support",
+        "target_stance": 0,
+        "strength": 0.7,
+    })
+
+    # Rho should not require gradients after inference
+    assert not tracker.state.rho.requires_grad, \
+        "state.rho should not require gradients after process_argument"
+
+
 def test_belief_tracker_kmax_ge_k():
     """Regression test for Fix 3: BeliefTracker works when encoder.K_max >= K.
 

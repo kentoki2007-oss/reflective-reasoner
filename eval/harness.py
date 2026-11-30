@@ -330,10 +330,11 @@ class BeliefTracker:
         prior_probs = stance_probs(self.state.rho).tolist()
 
         # Zero-pad state.rho (K x K) to K_max x K_max, apply measurement, write back.
+        # Detach state.rho to ensure no gradient information leaks through inference.
         rho_full = torch.zeros(self.K_max, self.K_max, dtype=torch.complex64, device=self.device)
-        rho_full[:self.K, :self.K] = self.state.rho
+        rho_full[:self.K, :self.K] = self.state.rho.detach()
         rho_full, born_prob = apply_measurement(rho_full, M)
-        self.state.rho = rho_full[:self.K, :self.K]
+        self.state.rho = rho_full[:self.K, :self.K].detach()
 
         posterior_probs = stance_probs(self.state.rho).tolist()
         entropy_after = normalized_entropy(self.state.rho).item()
