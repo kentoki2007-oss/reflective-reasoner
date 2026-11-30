@@ -149,7 +149,12 @@ def initialize_models(k_max: int = 3, checkpoint_path: str | None = None):
         demo.config = None
 
     # Check if we need to (re)create the encoder
-    need_new_encoder = demo.encoder is None or demo.encoder.K_max != k_max
+    # Only recreate if we have no encoder, or the encoder's K_max is too
+    # small to handle the current question's stance count (k_max = K).
+    # A checkpoint with K_max >= K is always usable (extra padded slots
+    # are masked out), so we never discard a trained checkpoint just
+    # because K_max != K.
+    need_new_encoder = demo.encoder is None or demo.encoder.K_max < k_max
 
     if need_new_encoder:
         # Clear encoder so we create a new one with correct K_max
@@ -162,9 +167,9 @@ def initialize_models(k_max: int = 3, checkpoint_path: str | None = None):
                 demo.encoder = load_encoder_only(demo.checkpoint_path, device=device)
                 demo.checkpoint_trained = is_trained_checkpoint(demo.checkpoint_path)
                 print(f"Loaded encoder from checkpoint: {demo.checkpoint_path} (trained: {demo.checkpoint_trained})")
-                # If checkpoint's K_max doesn't match requested k_max, we'll need to create new
-                if demo.encoder.K_max != k_max:
-                    print(f"Checkpoint K_max ({demo.encoder.K_max}) != requested k_max ({k_max}), creating new encoder")
+                # If checkpoint's K_max is too small for this question, we need a new encoder
+                if demo.encoder.K_max < k_max:
+                    print(f"Checkpoint K_max ({demo.encoder.K_max}) < required k_max ({k_max}), creating new encoder")
                     demo.encoder = None
             except Exception as e:
                 print(f"Failed to load checkpoint: {e}. Creating new encoder.")
@@ -189,7 +194,7 @@ def initialize_models(k_max: int = 3, checkpoint_path: str | None = None):
                         mode = ec.get("mode", mode)
                         strength_init = ec.get("strength_init", strength_init)
                         use_attention = ec.get("use_attention", use_attention)
-                        # Note: K_max from checkpoint must match requested k_max or we create new anyway
+                        # Note: K_max from checkpoint must be >= k_max, otherwise we use K_max=k_max below
                 except Exception:
                     pass  # Use defaults
 

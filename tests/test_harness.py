@@ -290,6 +290,48 @@ def test_belief_tracker_uses_config_init_coherence():
         f"Expected coherence=0.5 purity ~0.5, got {p_coherent:.3f}"
 
 
+def test_belief_tracker_kmax_ge_k():
+    """Regression test for Fix 3: BeliefTracker works when encoder.K_max >= K.
+
+    A checkpoint with K_max=5 should be usable for a K=3 question (extra
+    padded slots are masked out). The tracker should never discard a valid
+    checkpoint just because K_max != K.
+    """
+    encoder = MockEncoder(K_max=5)  # K_max=5 but question has K=3 stances
+    from belief.losses import TrainConfig
+    config = TrainConfig()
+
+    tracker = BeliefTracker(encoder, config)
+
+    # K=3 question with encoder that supports K_max=5
+    tracker.reset(
+        {"question": "Test?", "stances": ["A", "B", "C"]}, [0.3, 0.4, 0.3]
+    )
+
+    # State should be KxK (3x3), not K_maxxK_max (5x5)
+    assert tracker.state.rho.shape == (3, 3), \
+        f"Expected rho shape (3,3), got {tracker.state.rho.shape}"
+
+    # K_max should be 5 (from encoder)
+    assert tracker.K_max == 5
+
+    # K should be 3 (from question)
+    assert tracker.K == 3
+
+    # Process an argument - should work fine with K_max > K
+    state, metadata = tracker.process_argument({
+        "text": "Argument for A",
+        "kind": "support",
+        "target_stance": 0,
+        "strength": 0.7,
+    })
+
+    assert state is not None
+    probs = tracker.get_stance_probs()
+    assert len(probs) == 3
+    assert abs(sum(probs) - 1.0) < 1e-5
+
+
 def test_belief_commutative():
     """Test BeliefCommutative system (ablation)."""
     encoder = MockEncoder(K_max=3)
