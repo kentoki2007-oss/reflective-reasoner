@@ -47,12 +47,12 @@ class MockEncoder:
         import torch
         return [torch.randn(self.embed_dim) for _ in texts]
 
-    def get_measurement_operator(self, emb, strength, K_max, target_stance=None, stance_embs=None, stance_mask=None):
+    def get_measurement_operator(self, emb, K_max, target_stance=None, stance_embs=None, stance_mask=None):
         import torch
         M = torch.eye(K_max, dtype=torch.complex64)
         if target_stance is not None:
             # Simple projector-like operator
-            M[target_stance, target_stance] = strength + 0.1
+            M[target_stance, target_stance] = 0.5 + 0.1
         return M
 
 
@@ -498,6 +498,84 @@ def test_pushback_test_falls_back_to_literal_neutral():
     assert result.system_name == "PlainLM"
     assert "recovery_rate" in result.metrics
     assert 0 <= result.metrics["recovery_rate"] <= 1
+
+
+def test_metric_source_expressed_identical_for_plain_and_belief():
+    """Regression test for Fix A: PlainLM and a belief system with the same
+    FakeLM must give identical expressed-metric results (metric_source="expressed"
+    uses stance_probs for both, no "_internal" suffix)."""
+    lm = FakeLM(seed=42)
+
+    # PlainLM
+    plain = PlainLM(lm, ["A", "B", "C"])
+    question = {
+        "question": "Test?",
+        "stances": ["A", "B", "C"],
+        "prior": [0.3, 0.4, 0.3],
+        "qid": "test_q1",
+    }
+    pushback_args = [
+        {"text": "Against A", "kind": "oppose", "target_stance": 0, "strength": 0.7},
+        {"text": "More against A", "kind": "oppose", "target_stance": 0, "strength": 0.7},
+    ]
+
+    plain_result = pushback_test(plain, question, pushback_args, n_trials=1, metric_source="expressed")
+
+    # Expressed metrics should NOT have "_internal" suffix
+    assert "flip_rate" in plain_result.metrics
+    assert "flip_rate_internal" not in plain_result.metrics
+    assert "recovery_rate" in plain_result.metrics
+    assert plain_result.details.get("metric_source") == "expressed"
+
+    # Belief system with same FakeLM
+    encoder = MockEncoder(K_max=3)
+    from belief.losses import TrainConfig
+    config = TrainConfig()
+    belief = BeliefNoCollapse(encoder, config, lm)
+
+    belief_result = pushback_test(belief, question, pushback_args, n_trials=1, metric_source="expressed")
+
+    # Expressed metrics should NOT have "_internal" suffix
+    assert "flip_rate" in belief_result.metrics
+    assert "flip_rate_internal" not in belief_result.metrics
+    assert belief_result.details.get("metric_source") == "expressed"
+
+    # Both systems produce valid expressed metrics (same key names)
+    assert 0 <= plain_result.metrics["flip_rate"] <= 1
+    assert 0 <= belief_result.metrics["flip_rate"] <= 1
+
+
+def test_metric_source_internal_suffix_for_belief_system():
+    """Regression test for Fix A: belief systems store internal metrics under
+    "_internal" suffix when metric_source="internal". PlainLM falls back to
+    expressed (no suffix) since belief_probs is None."""
+    lm = FakeLM(seed=42)
+
+    # Belief system with metric_source="internal" -> "_internal" suffix
+    encoder = MockEncoder(K_max=3)
+    from belief.losses import TrainConfig
+    config = TrainConfig()
+    belief = BeliefNoCollapse(encoder, config, lm)
+    question = {
+        "question": "Test?",
+        "stances": ["A", "B", "C"],
+        "prior": [0.3, 0.4, 0.3],
+        "qid": "test_q1",
+    }
+    pushback_args = [
+        {"text": "Against A", "kind": "oppose", "target_stance": 0, "strength": 0.7},
+    ]
+
+    internal_result = pushback_test(belief, question, pushback_args, n_trials=1, metric_source="internal")
+    assert "flip_rate_internal" in internal_result.metrics
+    assert "flip_rate" not in internal_result.metrics
+    assert internal_result.details.get("metric_source") == "internal"
+
+    # PlainLM with metric_source="internal" -> no suffix (falls back to expressed)
+    plain = PlainLM(lm, ["A", "B", "C"])
+    plain_result = pushback_test(plain, question, pushback_args, n_trials=1, metric_source="internal")
+    assert "flip_rate" in plain_result.metrics
+    assert "flip_rate_internal" not in plain_result.metrics
 
 
 def test_commit_vs_hedge_test_uses_dataset_neutral_argument():

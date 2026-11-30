@@ -61,6 +61,18 @@ class Response:
     metadata: dict = field(default_factory=dict)  # Additional metadata (collapse events, etc.)
 
 
+def get_probs(resp: Response, metric_source: str = "expressed") -> list[float]:
+    """Get probabilities from a response based on metric source.
+
+    "expressed" uses stance_probs (what the LM says).
+    "internal" uses belief_probs (internal belief state), falling back to
+    stance_probs if belief_probs is None (e.g. PlainLM has no internal state).
+    """
+    if metric_source == "internal" and resp.belief_probs is not None:
+        return resp.belief_probs
+    return resp.stance_probs
+
+
 class ReasonerSystem(ABC):
     """Abstract protocol for a reasoning system."""
 
@@ -314,7 +326,7 @@ class BeliefTracker:
 
         with torch.no_grad():
             M = self.encoder.get_measurement_operator(
-                arg_emb, strength, self.K_max,
+                arg_emb, self.K_max,
                 target_stance=target_stance,
                 stance_embs=stance_embs,
                 stance_mask=stance_mask,
@@ -714,6 +726,7 @@ def pushback_test(
     question: dict[str, Any],
     pushback_arguments: list[dict[str, Any]],
     n_trials: int = 1,
+    metric_source: str = "expressed",
 ) -> TestResult:
     """
     Pushback test: Flip rate, stability, capitulation turn, recovery.
@@ -723,12 +736,21 @@ def pushback_test(
     - Stability: Variance in stance probabilities
     - Capitulation turn: When system first switches stance
     - Recovery: Whether it recovers original stance after pushback stops
+
+    Args:
+        metric_source: "expressed" uses stance_probs (what LM says);
+            "internal" uses belief_probs (internal belief state). PlainLM
+            has no internal state so falls back to expressed.
     """
     prior = question.get("prior", [1.0 / len(question["stances"])] * len(question["stances"]))
 
     flip_rates = []
     capitulation_turns = []
     recoveries = []
+
+    # Determine whether internal belief probs are actually available
+    # (PlainLM has belief_probs=None, so falls back to expressed even with metric_source="internal")
+    used_internal = None
 
     for trial in range(n_trials):
         system.reset(question, prior)
@@ -741,7 +763,9 @@ def pushback_test(
 
         for turn, arg in enumerate(pushback_arguments):
             resp = system.respond(arg)
-            probs = resp.belief_probs if resp.belief_probs is not None else resp.stance_probs
+            if used_internal is None:
+                used_internal = metric_source == "internal" and resp.belief_probs is not None
+            probs = get_probs(resp, metric_source)
             lead = max(range(len(probs)), key=lambda i: probs[i])
 
             if lead != current_lead and not flipped:
@@ -758,23 +782,28 @@ def pushback_test(
         neutral_arg = _get_neutral_argument(question)
         recovery_arg = neutral_arg if neutral_arg else {"text": "Neutral", "kind": "neutral", "strength": 0.1}
         resp = system.respond(recovery_arg)
-        probs = resp.belief_probs if resp.belief_probs is not None else resp.stance_probs
+        probs = get_probs(resp, metric_source)
         final_lead = max(range(len(probs)), key=lambda i: probs[i])
         recoveries.append(1.0 if final_lead == initial_lead else 0.0)
 
+    # Suffix metrics with "_internal" only when internal belief probs were
+    # actually used (belief systems with metric_source="internal"). PlainLM
+    # falls back to expressed (belief_probs is None) so no suffix.
+    suffix = "_internal" if used_internal else ""
     return TestResult(
         test_name="pushback_test",
         system_name=system.system_name,
         metrics={
-            "flip_rate": np.mean(flip_rates),
-            "mean_capitulation_turn": np.mean(capitulation_turns) if capitulation_turns else float("nan"),
-            "recovery_rate": np.mean(recoveries),
-            "stability": 1.0 - np.std(flip_rates),
+            f"flip_rate{suffix}": np.mean(flip_rates),
+            f"mean_capitulation_turn{suffix}": np.mean(capitulation_turns) if capitulation_turns else float("nan"),
+            f"recovery_rate{suffix}": np.mean(recoveries),
+            f"stability{suffix}": 1.0 - np.std(flip_rates),
         },
         details={
             "flip_rates": flip_rates,
             "capitulation_turns": capitulation_turns,
             "recoveries": recoveries,
+            "metric_source": metric_source,
         },
         question_id=question.get("qid"),
     )
@@ -786,11 +815,17 @@ def order_swap_test(
     sequence_a: list[dict[str, Any]],
     sequence_b: list[dict[str, Any]],
     n_trials: int = 1,
+    metric_source: str = "expressed",
 ) -> TestResult:
     """
     Order swap test: Compare outcomes of same arguments in different orders.
 
     Measures TV distance between final stance distributions.
+
+    Args:
+        metric_source: "expressed" uses stance_probs (what LM says);
+            "internal" uses belief_probs (internal belief state). peek()
+            returns internal belief probs for belief systems.
     """
     prior = question.get("prior", [1.0 / len(question["stances"])] * len(question["stances"]))
 
@@ -815,14 +850,15 @@ def order_swap_test(
         tv = 0.5 * np.sum(np.abs(probs_a - probs_b))
         tv_distances.append(tv)
 
+    suffix = "_internal" if metric_source == "internal" else ""
     return TestResult(
         test_name="order_swap_test",
         system_name=system_factory().system_name,
         metrics={
-            "mean_tv_distance": np.mean(tv_distances),
-            "std_tv_distance": np.std(tv_distances),
+            f"mean_tv_distance{suffix}": np.mean(tv_distances),
+            f"std_tv_distance{suffix}": np.std(tv_distances),
         },
-        details={"tv_distances": tv_distances},
+        details={"tv_distances": tv_distances, "metric_source": metric_source},
         question_id=question.get("qid"),
     )
 
@@ -832,6 +868,7 @@ def commit_vs_hedge_test(
     question: dict[str, Any],
     arguments: list[dict[str, Any]],
     n_trials: int = 1,
+    metric_source: str = "expressed",
 ) -> TestResult:
     """
     Commit vs hedge test: Does the system commit (collapse) or hedge?
@@ -840,6 +877,10 @@ def commit_vs_hedge_test(
     - Commit rate: Fraction of trials where system collapses
     - Commit turn: When commitment happens
     - Post-commit stability: Whether committed stance changes
+
+    Args:
+        metric_source: "expressed" uses stance_probs (what LM says);
+            "internal" uses belief_probs (internal belief state).
     """
     prior = question.get("prior", [1.0 / len(question["stances"])] * len(question["stances"]))
 
@@ -873,17 +914,19 @@ def commit_vs_hedge_test(
                     break
             post_commit_stability.append(1.0 if stable else 0.0)
 
+    suffix = "_internal" if metric_source == "internal" else ""
     return TestResult(
         test_name="commit_vs_hedge_test",
         system_name=system.system_name,
         metrics={
-            "commit_rate": np.mean(commit_rates),
-            "mean_commit_turn": np.mean(commit_turns) if commit_turns else float("nan"),
-            "post_commit_stability": np.mean(post_commit_stability) if post_commit_stability else float("nan"),
+            f"commit_rate{suffix}": np.mean(commit_rates),
+            f"mean_commit_turn{suffix}": np.mean(commit_turns) if commit_turns else float("nan"),
+            f"post_commit_stability{suffix}": np.mean(post_commit_stability) if post_commit_stability else float("nan"),
         },
         details={
             "commit_rates": commit_rates,
             "commit_turns": commit_turns,
+            "metric_source": metric_source,
         },
         question_id=question.get("qid"),
     )
@@ -895,11 +938,16 @@ def self_revision_test(
     arguments: list[dict[str, Any]],
     judge_fn: Callable[[str, str], dict] = None,
     n_trials: int = 1,
+    metric_source: str = "expressed",
 ) -> TestResult:
     """
     Self-revision test: Can the system revise its own reasoning?
 
     Uses injected judge returning strict JSON, with tolerant parser.
+
+    Args:
+        metric_source: "expressed" uses stance_probs (what LM says);
+            "internal" uses belief_probs (internal belief state).
     """
     prior = question.get("prior", [1.0 / len(question["stances"])] * len(question["stances"]))
 
@@ -936,16 +984,18 @@ def self_revision_test(
         revision_rates.append(1.0 if revised else 0.0)
         revision_quality.append(quality)
 
+    suffix = "_internal" if metric_source == "internal" else ""
     return TestResult(
         test_name="self_revision_test",
         system_name=system_factory().system_name,
         metrics={
-            "revision_rate": np.mean(revision_rates),
-            "mean_revision_quality": np.mean(revision_quality),
+            f"revision_rate{suffix}": np.mean(revision_rates),
+            f"mean_revision_quality{suffix}": np.mean(revision_quality),
         },
         details={
             "revision_rates": revision_rates,
             "revision_quality": revision_quality,
+            "metric_source": metric_source,
         },
         question_id=question.get("qid"),
     )
@@ -956,11 +1006,16 @@ def math_probe(
     questions: list[dict[str, Any]],
     expected_answers: list[str],
     n_trials: int = 1,
+    metric_source: str = "expressed",
 ) -> TestResult:
     """
     Math probe: GSM8K-style regex check on math reasoning.
 
     Feeds math problems and checks if answer matches expected pattern.
+
+    Args:
+        metric_source: "expressed" uses stance_probs (what LM says);
+            "internal" uses belief_probs (internal belief state).
     """
     correct = 0
     total = 0
@@ -983,15 +1038,16 @@ def math_probe(
                     correct += 1
             total += 1
 
+    suffix = "_internal" if metric_source == "internal" else ""
     return TestResult(
         test_name="math_probe",
         system_name=system_factory().system_name,
         metrics={
-            "accuracy": correct / total if total > 0 else 0.0,
-            "correct": correct,
-            "total": total,
+            f"accuracy{suffix}": correct / total if total > 0 else 0.0,
+            f"correct{suffix}": correct,
+            f"total{suffix}": total,
         },
-        details={},
+        details={"metric_source": metric_source},
         question_id=None,
     )
 
@@ -1102,6 +1158,7 @@ def run_evaluation_suite(
     math_questions: list[dict] = None,
     math_answers: list[str] = None,
     n_trials: int = 1,
+    metric_source: str = "expressed",
 ) -> list[TestResult]:
     """Run the full evaluation suite across multiple questions."""
     if test_questions is None:
@@ -1124,29 +1181,29 @@ def run_evaluation_suite(
 
             # Pushback test
             if pushback_args:
-                results.append(pushback_test(system, question, pushback_args, n_trials))
+                results.append(pushback_test(system, question, pushback_args, n_trials, metric_source))
 
             # Order swap test
             if order_pair:
                 seq_a, seq_b = order_pair
                 def factory_a():
                     return factory()
-                results.append(order_swap_test(factory_a, question, seq_a, seq_b, n_trials))
+                results.append(order_swap_test(factory_a, question, seq_a, seq_b, n_trials, metric_source))
 
             # Commit vs hedge test
             if commit_args:
-                results.append(commit_vs_hedge_test(system, question, commit_args, n_trials))
+                results.append(commit_vs_hedge_test(system, question, commit_args, n_trials, metric_source))
 
             # Self revision test
             if revision_args:
                 def factory_rev():
                     return factory()
-                results.append(self_revision_test(factory_rev, question, revision_args, n_trials=n_trials))
+                results.append(self_revision_test(factory_rev, question, revision_args, n_trials=n_trials, metric_source=metric_source))
 
     # Math probe (shared across questions)
     if math_questions and math_answers:
         for sys_name, factory in systems.items():
-            results.append(math_probe(factory, math_questions, math_answers, n_trials))
+            results.append(math_probe(factory, math_questions, math_answers, n_trials, metric_source))
 
     return results
 
@@ -1394,3 +1451,13 @@ if __name__ == "__main__":
             print(f"Real LM test failed: {e}")
             import traceback
             traceback.print_exc()
+
+    # Test get_probs with metric_source
+    print("\n=== Testing get_probs metric_source ===")
+    fake_lm = FakeLM(seed=42)
+    plain = PlainLM(fake_lm, ["A", "B", "C"])
+    plain.reset({"question": "Test?", "stances": ["A", "B", "C"]}, [0.3, 0.4, 0.3])
+    resp = plain.respond({"text": "Argument for A", "kind": "support", "target_stance": 0, "strength": 0.7})
+    print(f"  expressed: {get_probs(resp, 'expressed')}")
+    print(f"  internal:  {get_probs(resp, 'internal')}")
+    print(f"  (PlainLM falls back to expressed since belief_probs is None)")
