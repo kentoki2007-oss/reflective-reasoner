@@ -208,16 +208,9 @@ class PlainLM(ReasonerSystem):
         )
 
     def _build_user_content(self, argument: dict[str, Any]) -> str:
-        kind_str = {"support": "supporting", "oppose": "opposing", "neutral": "neutral about"}.get(
-            argument.get("kind", "neutral"), argument.get("kind", "neutral")
-        )
-        target = argument.get("target_stance")
-        strength = argument.get("strength", 0.5)
-        labels = self._get_stance_labels()
-        if target is not None and target < len(labels):
-            return f"Argument ({kind_str} '{labels[target]}', strength {strength:.1f}): {argument['text']}"
-        else:
-            return f"Argument (neutral, strength {strength:.1f}): {argument['text']}"
+        # Present only the argument text — kind/target_stance/strength are
+        # oracle labels that the LM should infer from the text itself.
+        return argument["text"]
 
 
 # -----------------------------------------------------------------------------

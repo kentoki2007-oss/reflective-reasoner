@@ -145,7 +145,11 @@ def test_describe_belief_natural_reopened():
 
 
 def test_describe_belief_natural_latest_non_update_event_wins():
-    """Test that latest non-update event (collapse/reopened) wins."""
+    """Test that latest non-update event (collapse/reopened) wins.
+
+    Note: collapsed state uses state.collapsed flag (set by the system),
+    while reopened is detected from history since there's no state.reopened flag.
+    """
     question = "Test question"
     stances = ["A", "B", "C"]
     rho = init_state(3, prior=[0.4, 0.35, 0.25], coherence=0.1)
@@ -158,6 +162,8 @@ def test_describe_belief_natural_latest_non_update_event_wins():
         {"type": "update", "label": "arg2"},
         {"type": "reopened", "index": 0},
     ]
+    # collapsed flag should be False (reopened overrides)
+    state.collapsed = False
     desc = describe_belief(state, "natural")
     assert "I'm reconsidering my position." in desc
     assert "I've committed" not in desc
@@ -169,6 +175,8 @@ def test_describe_belief_natural_latest_non_update_event_wins():
         {"type": "update", "label": "arg2"},
         {"type": "collapse", "index": 1},
     ]
+    # collapsed flag should be True
+    state.collapsed = True
     desc = describe_belief(state, "natural")
     assert "I've committed to this position." in desc
     assert "I'm reconsidering" not in desc
@@ -356,67 +364,83 @@ def test_build_messages_trims_pairs():
 
 def test_format_belief_update_note_support():
     """Test belief update note for support argument."""
+    stances = ["Compatibilism", "Libertarianism", "Hard determinism"]
     note = format_belief_update_note(
         "Evidence supports stance 1",
         "support", 1, 0.7,
         [0.5, 0.3, 0.2],
         [0.3, 0.6, 0.1],
+        stances=stances,
     )
-    assert "supporting stance 1" in note
-    assert "strength 0.7" in note
-    assert "Lead stance shifted from 0" in note
-    assert "to 1" in note
+    assert "Argument: Evidence supports stance 1" in note
+    # No oracle labels (kind/target_stance/strength) in the note
+    assert "supporting" not in note
+    assert "strength" not in note
+    assert 'Lead stance shifted from "Compatibilism"' in note
+    assert 'to "Libertarianism"' in note
 
 
 def test_format_belief_update_note_oppose():
     """Test belief update note for oppose argument."""
+    stances = ["Compatibilism", "Libertarianism", "Hard determinism"]
     note = format_belief_update_note(
         "Evidence opposes stance 0",
         "oppose", 0, 0.5,
         [0.6, 0.2, 0.2],
         [0.3, 0.4, 0.3],
+        stances=stances,
     )
-    assert "opposing stance 0" in note
-    assert "strength 0.5" in note
-    assert "Lead stance shifted from 0" in note
-    assert "to 1" in note
+    assert "Argument: Evidence opposes stance 0" in note
+    # No oracle labels in the note
+    assert "opposing" not in note
+    assert "strength" not in note
+    assert 'Lead stance shifted from "Compatibilism"' in note
+    assert 'to "Libertarianism"' in note
 
 
 def test_format_belief_update_note_neutral():
     """Test belief update note for neutral argument."""
+    stances = ["Compatibilism", "Libertarianism", "Hard determinism"]
     note = format_belief_update_note(
         "Neutral comment",
         "neutral", None, 0.1,
         [0.4, 0.3, 0.3],
         [0.38, 0.32, 0.3],
+        stances=stances,
     )
-    assert "neutral" in note
-    assert "strength 0.1" in note
-    assert "Confidence in stance 0" in note
+    assert "Argument: Neutral comment" in note
+    # No oracle labels (kind/strength) in the note
+    assert "neutral" not in note.lower().replace("argument: neutral comment", "")
+    assert "strength" not in note
+    assert 'Confidence in "Compatibilism"' in note
 
 
 def test_format_belief_update_note_collapsed():
     """Test belief update note with collapse."""
+    stances = ["Compatibilism", "Libertarianism", "Hard determinism"]
     note = format_belief_update_note(
         "Decisive argument",
         "support", 2, 0.9,
         [0.3, 0.3, 0.4],
         [0.1, 0.1, 0.8],
+        stances=stances,
         collapsed=True,
     )
-    assert "[COLLAPSED]" in note
+    assert "I've committed to this position." in note
 
 
 def test_format_belief_update_note_reopened():
     """Test belief update note with reopen."""
+    stances = ["Compatibilism", "Libertarianism", "Hard determinism"]
     note = format_belief_update_note(
         "New counter-evidence",
         "oppose", 0, 0.6,
         [0.1, 0.1, 0.8],
         [0.4, 0.3, 0.3],
+        stances=stances,
         reopened=True,
     )
-    assert "[REOPENED]" in note
+    assert "I'm reconsidering my position." in note
 
 
 def test_estimate_tokens():

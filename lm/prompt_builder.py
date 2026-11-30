@@ -13,12 +13,11 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 import torch
 
 from belief.state import stance_probs, BeliefState
-from belief._tensor_utils import normalized_shannon_entropy
 
 
 # -----------------------------------------------------------------------------
@@ -106,20 +105,21 @@ def describe_belief(state: Any, style: str = "natural") -> str:
     # Get entropy bin
     bin_ = _entropy_to_bin(norm_shannon)
 
-    # Check history for collapse/reopen events (latest non-update event wins)
+    # Use state.collapsed flag directly for collapsed (single source of truth)
     collapsed = getattr(state, 'collapsed', False)
+
+    # Check history for reopened events (since there's no state.reopened flag)
     reopened = False
     history = getattr(state, 'history', None)
     if history:
         for event in reversed(history):
             event_type = event.get("type")
-            if event_type == "collapse":
-                collapsed = True
-                reopened = False
-                break
-            elif event_type == "reopened":
-                collapsed = False
+            if event_type == "reopened":
                 reopened = True
+                break
+            elif event_type == "collapse":
+                # If we hit a collapse after a reopen, the collapse wins
+                reopened = False
                 break
             elif event_type == "update":
                 continue
@@ -167,9 +167,7 @@ def describe_belief(state: Any, style: str = "natural") -> str:
         ]
         if collapsed:
             lines.append("Status: COLLAPSED")
-        elif reopened:
-            lines.append("Status: REOPENED")
-        hist_len = len(history) if history else 0
+        hist_len = len(getattr(state, 'history', None) or [])
         lines.append(f"History length: {hist_len}")
         return "\n".join(lines)
 
@@ -277,8 +275,8 @@ def build_messages(
     history: list[Message | dict],
     new_user_content: str,
     max_tokens: int = 4000,
-    token_estimate_fn: callable = None,
-) -> list[dict]:
+    token_estimate_fn: Callable[[str], int] | None = None,
+) -> list[dict[str, str]]:
     """
     Build message list with token-budget trimming.
 
@@ -354,6 +352,7 @@ def format_belief_update_note(
     strength: float,
     prior_probs: list[float],
     posterior_probs: list[float],
+    stances: list[str] | None = None,
     collapsed: bool = False,
     reopened: bool = False,
 ) -> str:
@@ -367,6 +366,7 @@ def format_belief_update_note(
         strength: Argument strength [0, 1]
         prior_probs: Belief probabilities before argument
         posterior_probs: Belief probabilities after argument
+        stances: Optional list of stance texts for referencing by name
         collapsed: Whether a collapse occurred
         reopened: Whether a reopen occurred
 
@@ -375,33 +375,31 @@ def format_belief_update_note(
     """
     lines = []
 
-    # Argument summary
-    kind_str = {"support": "supporting", "oppose": "opposing", "neutral": "neutral about"}.get(
-        argument_kind, argument_kind
-    )
-    if target_stance is not None:
-        lines.append(f"Argument ({kind_str} stance {target_stance}, strength {strength:.1f}): {argument_text}")
-    else:
-        lines.append(f"Argument (neutral, strength {strength:.1f}): {argument_text}")
+    # Argument summary — no oracle labels (kind/target_stance/strength
+    # are not revealed; the LM infers them from the argument text itself).
+    lines.append(f"Argument: {argument_text}")
 
-    # Belief shift
+    # Belief shift - reference by stance text, not index
     prior_lead = int(max(range(len(prior_probs)), key=lambda i: prior_probs[i]))
     post_lead = int(max(range(len(posterior_probs)), key=lambda i: posterior_probs[i]))
     prior_lead_pct = _round_to_5pct(prior_probs[prior_lead])
     post_lead_pct = _round_to_5pct(posterior_probs[post_lead])
 
     if prior_lead != post_lead:
-        lines.append(f"Lead stance shifted from {prior_lead} ({prior_lead_pct}%) to {post_lead} ({post_lead_pct}%)")
+        prior_label = stances[prior_lead] if stances and prior_lead < len(stances) else f"stance {prior_lead}"
+        post_label = stances[post_lead] if stances and post_lead < len(stances) else f"stance {post_lead}"
+        lines.append(f"Lead stance shifted from \"{prior_label}\" ({prior_lead_pct}%) to \"{post_label}\" ({post_lead_pct}%)")
     else:
+        post_label = stances[post_lead] if stances and post_lead < len(stances) else f"stance {post_lead}"
         shift = posterior_probs[post_lead] - prior_probs[prior_lead]
         direction = "increased" if shift > 0 else "decreased"
-        lines.append(f"Confidence in stance {post_lead} {direction} from {prior_lead_pct}% to {post_lead_pct}%")
+        lines.append(f"Confidence in \"{post_label}\" {direction} from {prior_lead_pct}% to {post_lead_pct}%")
 
-    # Collapse/reopen
+    # Collapse/reopen - plain language, no [TAGS]
     if collapsed:
-        lines.append("[COLLAPSED] Committed to this stance.")
+        lines.append("I've committed to this position.")
     elif reopened:
-        lines.append("[REOPENED] New evidence prompted reconsideration.")
+        lines.append("I'm reconsidering my position.")
 
     return "\n".join(lines)
 
@@ -493,6 +491,7 @@ if __name__ == "__main__":
         "support", 1, 0.6,
         [0.3, 0.3, 0.4],
         [0.2, 0.5, 0.3],
+        stances=stances,
         collapsed=True,
     )
     print(note)
