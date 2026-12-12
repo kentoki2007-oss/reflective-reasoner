@@ -6,24 +6,23 @@ All tests run on CPU in under 10 seconds.
 """
 
 import math
-import numpy as np
+
 import pytest
 import torch
 
 from belief.state import (
-    init_state,
-    pure_state,
-    is_valid,
-    project_to_valid,
+    BeliefState,
     apply_measurement,
+    coherence_l1,
+    conflict,
+    init_state,
+    is_valid,
+    normalized_entropy,
+    project_to_valid,
+    pure_state,
     stance_probs,
     von_neumann_entropy,
-    normalized_entropy,
-    conflict,
-    coherence_l1,
-    BeliefState,
 )
-
 
 # ============================================================================
 # Test Fixtures
@@ -163,7 +162,7 @@ class TestHandCheckedK2:
         Normalized rho' = [[0.5/0.625, 0.25/0.625], [0.25/0.625, 0.125/0.625]]
                         = [[0.8, 0.4], [0.4, 0.2]]
         """
-        K = 2
+        K = 2  # noqa: F841
         # |+> = (|0> + |1>)/sqrt(2)
         # |+><+| = 0.5 * [[1, 1], [1, 1]]
         rho = torch.tensor([

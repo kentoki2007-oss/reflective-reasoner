@@ -12,11 +12,10 @@ import json
 import sqlite3
 import uuid
 from contextlib import contextmanager
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
-
+from typing import Any
 
 # -----------------------------------------------------------------------------
 # Data Classes
@@ -27,9 +26,9 @@ class Session:
     """A reasoning session."""
     id: str
     started_at: str  # ISO format UTC
-    ended_at: Optional[str] = None
-    summary: Optional[str] = None
-    metadata: Optional[str] = None  # JSON string
+    ended_at: str | None = None
+    summary: str | None = None
+    metadata: str | None = None  # JSON string
 
 
 @dataclass
@@ -68,14 +67,14 @@ class Event:
     snapshot_id: str
     event_type: str  # "update", "collapse", "reopen", "change_of_mind"
     created_at: str
-    argument_id: Optional[str] = None
-    argument_text: Optional[str] = None
-    argument_kind: Optional[str] = None  # "support", "oppose", "neutral"
-    target_stance: Optional[int] = None
-    strength: Optional[float] = None
-    prior_probs: Optional[str] = None  # JSON list
-    posterior_probs: Optional[str] = None  # JSON list
-    note: Optional[str] = None
+    argument_id: str | None = None
+    argument_text: str | None = None
+    argument_kind: str | None = None  # "support", "oppose", "neutral"
+    target_stance: int | None = None
+    strength: float | None = None
+    prior_probs: str | None = None  # JSON list
+    posterior_probs: str | None = None  # JSON list
+    note: str | None = None
 
 
 @dataclass
@@ -87,8 +86,8 @@ class OpenQuestion:
     question_text: str
     status: str  # "open", "resolved"
     created_at: str
-    resolved_at: Optional[str] = None
-    resolution: Optional[str] = None
+    resolved_at: str | None = None
+    resolution: str | None = None
 
 
 @dataclass
@@ -227,7 +226,7 @@ class Journal:
         """
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn: Optional[sqlite3.Connection] = None
+        self._conn: sqlite3.Connection | None = None
         self._init_db()
 
     def _init_db(self):
@@ -314,7 +313,7 @@ class Journal:
 
         return summary
 
-    def get_session(self, session_id: str) -> Optional[Session]:
+    def get_session(self, session_id: str) -> Session | None:
         """Get session by ID."""
         with self._get_conn() as conn:
             row = conn.execute(
@@ -392,7 +391,7 @@ class Journal:
 
         return question_id
 
-    def get_question(self, question_id: str) -> Optional[Question]:
+    def get_question(self, question_id: str) -> Question | None:
         """Get question by ID."""
         with self._get_conn() as conn:
             row = conn.execute(
@@ -413,7 +412,7 @@ class Journal:
             )
         return None
 
-    def get_question_by_qid(self, session_id: str, qid: str) -> Optional[Question]:
+    def get_question_by_qid(self, session_id: str, qid: str) -> Question | None:
         """Get question by session and external qid."""
         with self._get_conn() as conn:
             row = conn.execute(
@@ -512,7 +511,7 @@ class Journal:
             for row in rows
         ]
 
-    def get_latest_snapshot(self, question_id: str) -> Optional[Snapshot]:
+    def get_latest_snapshot(self, question_id: str) -> Snapshot | None:
         """Get the latest snapshot for a question."""
         with self._get_conn() as conn:
             row = conn.execute(
@@ -838,7 +837,7 @@ class Journal:
 
         return conclusion_id
 
-    def get_conclusion(self, question_id: str) -> Optional[Conclusion]:
+    def get_conclusion(self, question_id: str) -> Conclusion | None:
         """Get conclusion for a question."""
         with self._get_conn() as conn:
             row = conn.execute(
@@ -972,7 +971,7 @@ class Journal:
             f"\n**Question:** {q['text']}",
             f"\n**Pattern:** {q['pattern']}  ",
             f"**Source:** {q['source']}",
-            f"\n## Stances",
+            "\n## Stances",
         ]
 
         for i, stance in enumerate(q['stances']):
@@ -980,7 +979,7 @@ class Journal:
             lines.append(f"- **Stance {i}** ({prior_pct}% prior): {stance}")
 
         if ctx["snapshots"]:
-            lines.append(f"\n## Snapshots")
+            lines.append("\n## Snapshots")
             for snap in ctx["snapshots"]:
                 probs = snap["stance_probs"]
                 lead = max(range(len(probs)), key=lambda i: probs[i])
@@ -994,7 +993,7 @@ class Journal:
                 lines.append(f"- Coherence L1: {snap['coherence_l1']:.3f}")
 
         if ctx["events"]:
-            lines.append(f"\n## Events")
+            lines.append("\n## Events")
             for ev in ctx["events"]:
                 lines.append(f"\n### {ev['type'].upper()}")
                 if ev['argument_text']:
@@ -1008,7 +1007,7 @@ class Journal:
                 lines.append(f"- Time: {ev['created_at']}")
 
         if ctx["open_questions"]:
-            lines.append(f"\n## Open Questions")
+            lines.append("\n## Open Questions")
             for oq in ctx["open_questions"]:
                 lines.append(f"- {oq['text']} (since {oq['created_at']})")
 
@@ -1017,7 +1016,7 @@ class Journal:
             probs = c["final_probs"]
             lead = max(range(len(probs)), key=lambda i: probs[i])
             lead_pct = int(probs[lead] * 100)
-            lines.append(f"\n## Conclusion")
+            lines.append("\n## Conclusion")
             lines.append(f"- Final Stance: {lead} ({lead_pct}%)")
             lines.append(f"- Rationale: {c['rationale']}")
 

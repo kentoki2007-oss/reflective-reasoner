@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import random
 import sys
 from collections import defaultdict
@@ -30,21 +29,14 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from belief.encoder import ArgumentEncoder
 from belief.losses import TrainConfig
-from belief.state import init_state, stance_probs, apply_measurement
 from belief.train import (
     BeliefDataset,
+    CommutativeEncoder,
     collate_fn,
     collate_pair_fn,
-    unroll_sequence,
-    unroll_sequence_pair,
     evaluate,
-    evaluate_order_pairs,
-    compute_losses,
-    compute_losses_pair,
     train,
-    CommutativeEncoder,
 )
-
 
 # -----------------------------------------------------------------------------
 # Configuration
@@ -99,7 +91,7 @@ VARIANTS = [
 def load_questions(data_path: str) -> list[dict[str, Any]]:
     """Load all questions from JSONL file."""
     questions = []
-    with open(data_path, "r", encoding="utf-8") as f:
+    with open(data_path, encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if line:
@@ -109,7 +101,7 @@ def load_questions(data_path: str) -> list[dict[str, Any]]:
 
 def load_splits(splits_path: Path) -> dict[str, Any]:
     """Load splits from JSON file."""
-    with open(splits_path, "r", encoding="utf-8") as f:
+    with open(splits_path, encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -771,7 +763,7 @@ def save_plots(results: dict[str, Any], out_dir: Path):
     cis_lower = [results["summary"][v]["final_kl_floored"]["val"]["ci_lower"] for v in variants]
     cis_upper = [results["summary"][v]["final_kl_floored"]["val"]["ci_upper"] for v in variants]
 
-    bars = ax.bar(x, means, yerr=stds, capsize=5, color=colors, edgecolor="black", linewidth=0.5,
+    ax.bar(x, means, yerr=stds, capsize=5, color=colors, edgecolor="black", linewidth=0.5,
                   label="Mean ± Std")
     ax.errorbar(x, means, yerr=[np.array(means) - np.array(cis_lower), np.array(cis_upper) - np.array(means)],
                 fmt="none", color="black", capsize=3, linewidth=1, label="95% CI")
@@ -793,7 +785,7 @@ def save_plots(results: dict[str, Any], out_dir: Path):
     cis_lower = [results["summary"][v]["order_gap"]["val"]["ci_lower"] for v in variants]
     cis_upper = [results["summary"][v]["order_gap"]["val"]["ci_upper"] for v in variants]
 
-    bars = ax.bar(x, means, yerr=stds, capsize=5, color=colors, edgecolor="black", linewidth=0.5)
+    ax.bar(x, means, yerr=stds, capsize=5, color=colors, edgecolor="black", linewidth=0.5)
     ax.errorbar(x, means, yerr=[np.array(means) - np.array(cis_lower), np.array(cis_upper) - np.array(means)],
                 fmt="none", color="black", capsize=3, linewidth=1)
 

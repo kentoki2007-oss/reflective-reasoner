@@ -13,24 +13,20 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
-import torch
 
-import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from belief.encoder import ArgumentEncoder
 from belief.losses import TrainConfig
-from belief.state import init_state, stance_probs
-from belief.collapse import CollapseRule
 from eval.harness import (
     BeliefWithCollapse,
     FakeLM,
     classify_stance,
     commit_vs_hedge_test,
-    run_evaluation_suite,
 )
 
 
@@ -66,7 +62,6 @@ def evaluate_threshold(
     commit_rates = []
     for q in val_questions:
         stances = q.get("stances", ["A", "B", "C"])
-        prior = q.get("prior", [1.0/len(stances)] * len(stances))
 
         system = BeliefWithCollapse(
             encoder, config, gen_fn, cls_fn,

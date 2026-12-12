@@ -18,15 +18,12 @@ import json
 import math
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import torch
 import torch.nn as nn
 from torch import Tensor
 from torch.nn import functional as F
-
-from belief.state import apply_measurement, init_state, stance_probs
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
@@ -481,7 +478,7 @@ class ArgumentEncoder(nn.Module):
 
         # Build M = (1 - s) * I + s * |v><v|
         # I is (K, K) identity, broadcast to (B, K, K)
-        I = torch.eye(K, dtype=self.complex_dtype, device=device).unsqueeze(0).expand(B, -1, -1)
+        eye = torch.eye(K, dtype=self.complex_dtype, device=device).unsqueeze(0).expand(B, -1, -1)
 
         # |v><v|: outer product for each batch item
         # v is (B, K), v^H is (B, K) -> outer gives (B, K, K)
@@ -490,7 +487,7 @@ class ArgumentEncoder(nn.Module):
         # M = (1 - s) * I + s * |v><v|
         # s is (B,), broadcast to (B, 1, 1)
         s_b = s.unsqueeze(-1).unsqueeze(-1)
-        M = (1 - s_b) * I + s_b * v_outer
+        M = (1 - s_b) * eye + s_b * v_outer
 
         # For masked stances: zero out rows and columns to ensure zero probability flow.
         # We keep a tiny diagonal (eps) to maintain positive definiteness.
@@ -600,9 +597,9 @@ class ArgumentEncoder(nn.Module):
         pooled = self._pooled_features(features, stance_mask)  # (B, 3*embed_dim)
         s = self.strength_head(pooled).squeeze(-1)  # (B,) in (0, 1)
 
-        I = torch.eye(K, dtype=self.complex_dtype, device=device).unsqueeze(0).expand(B, -1, -1)
+        eye = torch.eye(K, dtype=self.complex_dtype, device=device).unsqueeze(0).expand(B, -1, -1)
         s_b = s.unsqueeze(-1).unsqueeze(-1)
-        M = (1 - s_b) * I + s_b * M_psd
+        M = (1 - s_b) * eye + s_b * M_psd
 
         # For masked stances: zero out rows and columns to ensure zero probability flow.
         # NOTE: Masked stances end at ~eps (1e-4) probability, not exactly 0.
@@ -784,7 +781,7 @@ class ArgumentEncoder(nn.Module):
 # ---------------------------------------------------------------------------
 
 @lru_cache(maxsize=4)
-def _get_sentence_transformer(model_name: str, device: str | None) -> "SentenceTransformer":
+def _get_sentence_transformer(model_name: str, device: str | None) -> SentenceTransformer:
     """Cached loader for SentenceTransformer models."""
     from sentence_transformers import SentenceTransformer
     model = SentenceTransformer(model_name, device=device)

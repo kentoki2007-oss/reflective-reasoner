@@ -20,7 +20,7 @@ import numpy as np
 
 # Add parent directory to path for make_synthetic_data
 sys.path.insert(0, str(Path(__file__).parent))
-from make_synthetic_data import validate_row, ValidationResult, VALID_PATTERNS, VALID_SOURCES
+from make_synthetic_data import ValidationResult, validate_row
 
 
 def strip_markdown_fences(text: str) -> str:
@@ -65,7 +65,7 @@ def load_existing_data(all_path: Path) -> tuple[list[dict], set, set, set]:
     stance_signatures = set()
 
     if all_path.exists():
-        with open(all_path, "r") as f:
+        with open(all_path) as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -307,16 +307,16 @@ def print_stats(stats: dict[str, Any]):
     print(f"  - Duplicate question:   {stats['duplicate_question']}")
     print(f"  - Duplicate stances:    {stats['duplicate_stances']}")
     print(f"  - Near-duplicates:      {stats['near_duplicates']}")
-    print(f"\nK distribution:")
+    print("\nK distribution:")
     for k in sorted(stats["k_distribution"]):
         print(f"  K={k}: {stats['k_distribution'][k]}")
-    print(f"\nPattern distribution:")
+    print("\nPattern distribution:")
     for p, c in stats["pattern_distribution"].most_common():
         print(f"  {p}: {c}")
-    print(f"\nSource distribution:")
+    print("\nSource distribution:")
     for s, c in stats["source_distribution"].most_common():
         print(f"  {s}: {c}")
-    print(f"\nOrder pairs:")
+    print("\nOrder pairs:")
     print(f"  Total:                  {stats['total_pairs']}")
     print(f"  should_differ=True:     {stats['should_differ_count']}")
     if stats["total_pairs"] > 0:
@@ -324,7 +324,7 @@ def print_stats(stats: dict[str, Any]):
         print(f"  Differ ratio:           {stats['should_differ_count'] / stats['total_pairs']:.1%}")
 
     if stats["near_dup_details"]:
-        print(f"\nNear-duplicate details:")
+        print("\nNear-duplicate details:")
         for detail in stats["near_dup_details"]:
             print(f"  {detail['qid']}:")
             for match in detail["matches"]:

@@ -10,7 +10,6 @@ from __future__ import annotations
 import torch
 from torch import Tensor
 
-
 # -----------------------------------------------------------------------------
 # Batch handling
 # -----------------------------------------------------------------------------
@@ -200,7 +199,8 @@ def shannon_entropy(probs: Tensor, mask: Tensor | None = None) -> Tensor:
     if mask is not None:
         mask_b, _ = ensure_batch(mask, expected_dims=2)
         mask_f = mask_b.float()
-        k_valid = mask_f.sum(-1, keepdim=True).clamp(min=1)
+        # k_valid computed but unused; kept for reference
+        _ = mask_f.sum(-1, keepdim=True).clamp(min=1)
         probs_masked = probs_b * mask_f
         probs_masked = probs_masked / probs_masked.sum(-1, keepdim=True).clamp_min(1e-12)
     else:

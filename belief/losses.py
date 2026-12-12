@@ -16,12 +16,12 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 
-from belief.state import stance_probs
 from belief._tensor_utils import (
     ensure_batch,
     masked_kl_div,
     total_variation,
 )
+from belief.state import stance_probs
 
 
 def _born_probability_floor(born_probs: Tensor, floor: float = 0.05) -> Tensor:

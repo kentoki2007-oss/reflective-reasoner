@@ -3,26 +3,22 @@ Tests for the prompt builder module.
 Run with: pytest tests/test_prompt_builder.py -v
 """
 
-import math
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from belief.collapse import CollapseRule
+from belief.state import BeliefState, init_state
 from lm.prompt_builder import (
-    describe_belief,
-    build_system_prompt,
-    build_messages,
-    format_belief_update_note,
     Message,
-    estimate_tokens,
-    ENTROPY_BINS,
     _entropy_to_bin,
     _round_to_5pct,
+    build_messages,
+    build_system_prompt,
+    describe_belief,
+    estimate_tokens,
+    format_belief_update_note,
 )
-
-import torch
-from belief.state import init_state, BeliefState
-from belief.collapse import CollapseRule
 
 
 def test_round_to_5pct():
@@ -108,7 +104,7 @@ def test_describe_belief_natural_collapsed():
     state = BeliefState(question=question, stances=stances, rho=rho)
 
     # Use CollapseRule to trigger collapse
-    rule = CollapseRule(trigger="conflict", threshold=0.5)
+    CollapseRule(trigger="conflict", threshold=0.5)
     # Manually set collapsed since we're testing the description, not the rule logic
     state.collapsed = True
     state.collapsed_index = 0

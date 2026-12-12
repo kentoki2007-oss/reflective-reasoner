@@ -5,19 +5,19 @@ Run with: pytest tests/test_rating_form.py -v
 
 import csv
 import json
+import sys
 import tempfile
 from pathlib import Path
-import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from make_rating_form import make_rating_form
 from ingest_ratings import (
+    aggregate_ratings,
+    build_human_question,
+    compute_order_pairs,
     parse_stance_distribution,
     tv_distance,
-    aggregate_ratings,
-    compute_order_pairs,
-    build_human_question,
 )
+from make_rating_form import make_rating_form
 
 
 def make_test_question():
@@ -103,7 +103,7 @@ def test_make_rating_form_basic():
         assert out_path.exists()
 
         # Read and verify CSV
-        with open(out_path, "r", encoding="utf-8") as f:
+        with open(out_path, encoding="utf-8") as f:
             reader = csv.DictReader(f)
             rows = list(reader)
 
@@ -154,7 +154,7 @@ def test_make_rating_form_multiple_pairs():
 
         make_rating_form(data_path, out_path, num_subjects=2, max_pairs_per_question=2, seed=42)
 
-        with open(out_path, "r", encoding="utf-8") as f:
+        with open(out_path, encoding="utf-8") as f:
             reader = csv.DictReader(f)
             rows = list(reader)
 
@@ -271,7 +271,7 @@ def test_compute_order_pairs():
     assert pair["ordering_b"] == "a1|a0|n"
     assert pair["label_a"] == "A"
     assert pair["label_b"] == "B"
-    assert pair["should_differ"] == True  # TV = 0.2 >= 0.15
+    assert pair["should_differ"]  # TV = 0.2 >= 0.15
     assert abs(pair["tv"] - 0.2) < 1e-6
 
 
@@ -298,7 +298,7 @@ def test_compute_order_pairs_no_differ():
 
     assert len(pairs) == 1
     pair = pairs[0]
-    assert pair["should_differ"] == False  # TV = 0.01 < 0.15
+    assert not pair["should_differ"]  # TV = 0.01 < 0.15
     assert pair["min_tv_gap"] == 0.0
 
 
@@ -343,7 +343,7 @@ def test_build_human_question():
     assert new_q["sequences"][1]["final_target"] == [0.3, 0.5, 0.2]
 
     # Check order pair
-    assert new_q["order_pairs"][0]["should_differ"] == True
+    assert new_q["order_pairs"][0]["should_differ"]
     assert new_q["order_pairs"][0]["min_tv_gap"] == 0.15
 
     # Check human metadata
@@ -400,7 +400,7 @@ def test_ingest_ratings_end_to_end():
 
         # Verify output
         questions = []
-        with open(out_path, "r", encoding="utf-8") as f:
+        with open(out_path, encoding="utf-8") as f:
             for line in f:
                 questions.append(json.loads(line))
 

@@ -10,15 +10,16 @@ Mirrors demo/app.py::run_order_swap_test:
 """
 import sys
 from pathlib import Path
-import torch
-import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from belief.checkpoint import load_encoder_only
 from belief.losses import TrainConfig
 from eval.harness import (
-    BeliefWithCollapse, BeliefCommutative, FakeLM, order_swap_test,
+    BeliefCommutative,
+    BeliefWithCollapse,
+    FakeLM,
+    order_swap_test,
 )
 
 QUANTUM_CKPT = Path("runs/smoke_quantum/best_model.pt")

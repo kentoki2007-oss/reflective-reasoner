@@ -19,6 +19,14 @@ import torch.nn.functional as F
 from torch import Tensor
 from torch.utils.data import DataLoader, Dataset
 
+from belief._tensor_utils import (
+    coherence_l1,
+    masked_kl_div,
+    normalized_shannon_entropy,
+    purity,
+    shannon_entropy,
+)
+from belief.checkpoint import save_checkpoint
 from belief.encoder import ArgumentEncoder, embed_texts
 from belief.inputs import build_belief_inputs
 from belief.losses import (
@@ -31,21 +39,9 @@ from belief.losses import (
 )
 from belief.state import (
     apply_measurement,
-    conflict,
-    init_state,
-    normalized_entropy,
     stance_probs,
     von_neumann_entropy,
 )
-from belief.checkpoint import save_checkpoint
-from belief._tensor_utils import (
-    coherence_l1,
-    masked_kl_div,
-    normalized_shannon_entropy,
-    purity,
-    shannon_entropy,
-)
-
 
 # -----------------------------------------------------------------------------
 # Dataset
@@ -119,7 +115,7 @@ class BeliefDataset(Dataset):
 
     def _load_and_split(self) -> list[dict[str, Any]]:
         """Load JSONL and split by question ID."""
-        with open(self.data_path, "r", encoding="utf-8") as f:
+        with open(self.data_path, encoding="utf-8") as f:
             lines = [json.loads(line) for line in f]
 
         # Group by question ID
@@ -155,7 +151,7 @@ class BeliefDataset(Dataset):
 
     def _load_fixed_split(self, qid_to_data: dict[str, dict]) -> list[dict[str, Any]]:
         """Load questions using fixed splits from splits.json."""
-        with open(self.splits_path, "r", encoding="utf-8") as f:  # type: ignore[arg-type]
+        with open(self.splits_path, encoding="utf-8") as f:  # type: ignore[arg-type]
             splits = json.load(f)
 
         # Validate splits
@@ -277,7 +273,6 @@ class BeliefDataset(Dataset):
         # Process arguments in order
         arg_order = sequence["order"]  # list of arg ids
         target_probs = sequence["target_probs"]  # list of list, length T
-        T = len(arg_order)
 
         # Build argument embeddings and metadata for this sequence
         arg_embs: list[Tensor] = []
@@ -567,7 +562,6 @@ def collate_pair_fn(batch: list[dict[str, Any]]) -> dict[str, Any]:
 # Training utilities
 # -----------------------------------------------------------------------------
 
-from belief._tensor_utils import masked_kl_div
 
 # Note: _masked_kl_div and _ensure_batch_t are now in belief._tensor_utils
 # This file uses masked_kl_div from _tensor_utils for the main KL computation.
@@ -678,10 +672,10 @@ def _build_M(
         s = diag["strength"]
         s_capped = config.strength_cap * s
         v = diag["direction"]
-        I = torch.eye(K_max, dtype=torch.complex64, device=device).unsqueeze(0).expand(s_capped.shape[0], -1, -1)
+        eye = torch.eye(K_max, dtype=torch.complex64, device=device).unsqueeze(0).expand(s_capped.shape[0], -1, -1)
         s_b = s_capped.unsqueeze(-1).unsqueeze(-1)
         v_outer = torch.einsum("bi,bj->bij", v, v.conj())
-        M = (1 - s_b) * I + s_b * v_outer
+        M = (1 - s_b) * eye + s_b * v_outer
 
         mask_active_row = stance_mask_active.unsqueeze(-1).to(M.dtype)
         mask_active_col = stance_mask_active.unsqueeze(-2).to(M.dtype)
@@ -719,7 +713,6 @@ def unroll_sequence_pair(
             - final_rho_a: (B, K_max, K_max) final rho for sequence A
             - final_rho_b: (B, K_max, K_max) final rho for sequence B
     """
-    B = batch["arg_embs_a"].shape[0]
     K_max = batch["K_max"]
     device = batch["arg_embs_a"].device
 
@@ -1204,7 +1197,6 @@ class CommutativeEncoder(nn.Module):
                 stance_mask = stance_mask.unsqueeze(0)
 
         B, K, _ = stance_embs.shape
-        device = arg_emb.device
 
         # Build features
         arg_expanded = arg_emb.unsqueeze(1).expand(B, K, -1)
@@ -1314,7 +1306,6 @@ def train(
 
     # Mixed precision: OFF for complex ops (gradients through complex eigendecomposition are unstable)
     # We use float32 throughout for stability
-    scaler = None  # No AMP
 
     # Save initial model (epoch 0) to handle case where no epoch improves
     # Skip in fair_comparison mode
@@ -1669,7 +1660,7 @@ def run_baseline_comparison(
             optimizer.zero_grad()
 
             # Unroll with baseline encoder
-            B = batch["arg_embs"].shape[0]
+            batch["arg_embs"].shape[0]
             rho = batch["rho_0"].to(config.device)
 
             for t in range(batch["arg_embs"].shape[1]):
@@ -1705,7 +1696,6 @@ def run_baseline_comparison(
                     if isinstance(val, torch.Tensor):
                         batch[key] = val.to(config.device)
 
-                B = batch["arg_embs"].shape[0]
                 rho = batch["rho_0"].to(config.device)
 
                 for t in range(batch["arg_embs"].shape[1]):
@@ -1867,7 +1857,7 @@ def main():
     # Create pair-mode datasets if order pairs exist in the data
     # Check if any question has order_pairs
     has_order_pairs = False
-    with open(args.data, "r", encoding="utf-8") as f:
+    with open(args.data, encoding="utf-8") as f:
         for line in f:
             item = json.loads(line)
             if item.get("order_pairs"):
@@ -1925,13 +1915,13 @@ def main():
         print("\n" + "="*60)
         print("COMPARISON TABLE")
         print("="*60)
-        print(f"Quantum Model:")
+        print("Quantum Model:")
         # final_metrics uses val_final_kl_floored, val_final_kl_raw, val_order_gap, val_order_leak
         final_kl = results['final_metrics'].get('val_final_kl_floored', results['final_metrics'].get('val_final_kl', 0.0))
         print(f"  val_final_kl:   {final_kl:.4f}")
         print(f"  val_order_gap:  {results['final_metrics'].get('val_order_gap', 0.0):.4f}")
         print(f"  val_order_leak: {results['final_metrics'].get('val_order_leak', 0.0):.4f}")
-        print(f"Commutative Baseline:")
+        print("Commutative Baseline:")
         print(f"  val_final_kl:   {baseline_results['baseline_val_final_kl']:.4f}")
         print(f"  val_order_gap:  {baseline_order_gap:.4f} (expected ~0 by construction)")
         print(f"  val_order_leak: {baseline_order_leak:.4f} (expected ~0 by construction)")

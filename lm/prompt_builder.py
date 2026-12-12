@@ -12,13 +12,11 @@ Provides utilities for:
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
 
-import torch
-
-from belief.state import stance_probs, BeliefState
-
+from belief.state import BeliefState, stance_probs
 
 # -----------------------------------------------------------------------------
 # Entropy bins for natural language uncertainty descriptions
@@ -294,7 +292,8 @@ def build_messages(
         List of message dicts including system prompt, trimmed history, and new user message
     """
     if token_estimate_fn is None:
-        token_estimate_fn = lambda s: len(s) // 4  # Rough estimate: 4 chars per token
+        def token_estimate_fn(s):
+            return len(s) // 4  # Rough estimate: 4 chars per token
 
     # Estimate tokens
     system_tokens = token_estimate_fn(system_prompt)
@@ -419,9 +418,8 @@ def estimate_tokens(text: str) -> int:
 
 if __name__ == "__main__":
     # Test with real BeliefState
-    import torch
-    from belief.state import init_state, BeliefState
     from belief.collapse import CollapseRule
+    from belief.state import BeliefState, init_state
 
     # Create a real belief state
     question = "Is free will compatible with determinism?"

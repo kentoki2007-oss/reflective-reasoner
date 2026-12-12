@@ -10,27 +10,25 @@ import json
 import tempfile
 from pathlib import Path
 
+import pytest
 import torch
-import torch.nn as nn
 from torch.utils.data import DataLoader
 
+from belief.checkpoint import load_encoder
 from belief.encoder import ArgumentEncoder
 from belief.losses import TrainConfig
-from belief.state import init_state, stance_probs, apply_measurement
 from belief.train import (
     BeliefDataset,
+    CommutativeEncoder,
     collate_fn,
     collate_pair_fn,
-    unroll_sequence,
-    unroll_sequence_pair,
-    evaluate,
-    CommutativeEncoder,
-    train,
     compute_losses,
     compute_losses_pair,
+    evaluate,
+    train,
+    unroll_sequence,
+    unroll_sequence_pair,
 )
-from belief.checkpoint import load_encoder
-
 
 # -----------------------------------------------------------------------------
 # Synthetic data generation for tests
@@ -279,7 +277,7 @@ def test_loss_decreases():
         val_ds = BeliefDataset(str(data_path), encoder, split="val", val_ratio=0.2, seed=42)
 
         train_loader = DataLoader(train_ds, batch_size=4, collate_fn=collate_fn, shuffle=True)
-        val_loader = DataLoader(val_ds, batch_size=4, collate_fn=collate_fn, shuffle=False)
+        DataLoader(val_ds, batch_size=4, collate_fn=collate_fn, shuffle=False)
 
         config = TrainConfig(
             device="cpu",
@@ -454,8 +452,9 @@ def test_identical_sequences_give_zero_tv():
 
 def test_mixed_k_masked_kl():
     """Test that a question with K=3 padded to 5 gives the same masked KL as unpadded."""
-    from belief._tensor_utils import masked_kl_div
     import torch
+
+    from belief._tensor_utils import masked_kl_div
 
     # K=3 unpadded
     p3 = torch.tensor([[0.3, 0.4, 0.3]])
@@ -499,7 +498,7 @@ def test_checkpoint_reload():
         )
 
         # Train for a few epochs
-        results = train(encoder, train_loader, val_loader, config)
+        train(encoder, train_loader, val_loader, config)
 
         # Load checkpoint
         checkpoint_path = Path(config.checkpoint_dir) / "best_model.pt"
@@ -698,7 +697,7 @@ def test_evaluate_all_encoder_types(tmp_path):
             assert m["val_order_gap"] < 0.01  # diagonal operators commute (small numerical noise)
 
 
-def test_order_pair_training_reaches_tv(tmp_path):
+def test_order_pair_training_reaches_tv_pytest_tmp(tmp_path):
     """Test that a should_differ=True pair reaches TV above 0.05 after training."""
     data_path = tmp_path / "test_data.jsonl"
     synthetic = create_synthetic_data(num_questions=1, sequences_per_question=2)
@@ -792,9 +791,6 @@ def test_train_runs_with_pair_loaders(tmp_path):
 
 def test_cli_arguments_parsed():
     """Test that CLI arguments --strength-init, --init-coherence, --val-on-train, --patience, --pair-every are parsed and reach the config/encoder/datasets."""
-    from belief.train import main as train_main
-    import sys
-    from unittest.mock import patch, MagicMock
     import argparse
 
     # We'll test the argument parsing directly by checking the parser
@@ -1135,9 +1131,9 @@ def test_fair_mode_writes_final_model_pt(tmp_path):
 
 def test_epoch_minus_one_checkpoint_aborts_final_eval(tmp_path):
     """final_eval.py aborts on epoch=-1 (random init) checkpoint even with --allow-unverified."""
+    import json
     import subprocess
     import sys
-    import json
 
     data_path = tmp_path / "test_data.jsonl"
     synthetic = create_synthetic_data(num_questions=2, sequences_per_question=1)

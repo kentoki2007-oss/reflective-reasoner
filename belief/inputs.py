@@ -12,8 +12,8 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 
-from belief.state import init_state
 from belief.encoder import embed_texts
+from belief.state import init_state
 
 
 def build_belief_inputs(

@@ -12,37 +12,42 @@ import atexit
 import functools
 import json
 import os
-import tempfile
+
+# Add project root to path
+import sys
 import traceback
 import uuid
 from pathlib import Path
-from typing import Any
 
 import gradio as gr
 import torch
 
-# Add project root to path
-import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from belief.checkpoint import is_trained_checkpoint, load_encoder_only
 from belief.encoder import ArgumentEncoder
-from belief.checkpoint import load_encoder_only, is_trained_checkpoint
 from belief.losses import TrainConfig
-from belief.state import init_state, stance_probs, apply_measurement, von_neumann_entropy
+from belief.state import init_state, von_neumann_entropy
 from eval.harness import (
-    PlainLM, BeliefNoCollapse, BeliefWithCollapse, BeliefCommutative,
+    BeliefCommutative,
+    BeliefNoCollapse,
+    BeliefWithCollapse,
     FakeLM,
-    pushback_test, order_swap_test, commit_vs_hedge_test,
-    self_revision_test, math_probe,
-    bootstrap_ci, results_to_json, results_to_markdown,
-    create_local_lm, GenerationConfig,
+    PlainLM,
+    commit_vs_hedge_test,
+    create_local_lm,
+    math_probe,
+    order_swap_test,
+    pushback_test,
+    self_revision_test,
 )
 from journal.journal import Journal
-from lm.prompt_builder import (
-    describe_belief, build_system_prompt, build_messages,
-    format_belief_update_note, Message, estimate_tokens,
-)
 from lm.local_llm import LocalLM
+from lm.prompt_builder import (
+    build_system_prompt,
+    describe_belief,
+    format_belief_update_note,
+)
 
 
 class TensorStateWrapper:
@@ -366,7 +371,7 @@ def _load_journal_context() -> str | None:
 
             events = ctx.get("events", [])
             if events:
-                lines.append(f"\nKey events from previous sessions:")
+                lines.append("\nKey events from previous sessions:")
                 for ev in events[-10:]:  # Last 10 events
                     if ev.get('type') in ('collapse', 'reopen', 'change_of_mind'):
                         lines.append(f"  - {ev['type'].upper()}: {ev.get('argument_text', '')[:80]}...")
@@ -907,7 +912,7 @@ def load_checkpoint(checkpoint_path: str):
         if demo.current_question and demo.current_prior:
             _rebuild_system()
 
-        status = f"✅ **Checkpoint loaded successfully!**\n\n"
+        status = "✅ **Checkpoint loaded successfully!**\n\n"
         status += f"- Path: `{path}`\n"
         status += f"- Trained: {'Yes' if trained else 'No (initial random weights)'}\n"
         status += f"- Encoder: {encoder.embed_dim}D, K_max={encoder.K_max}, mode={encoder.mode}\n"

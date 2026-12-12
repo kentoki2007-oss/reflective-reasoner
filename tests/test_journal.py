@@ -3,15 +3,15 @@ Tests for the journal module.
 Run with: pytest tests/test_journal.py -v
 """
 
-import tempfile
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from journal.journal import (
     Journal,
-    rho_to_json,
     rho_from_json,
+    rho_to_json,
 )
 
 
@@ -112,8 +112,8 @@ def test_snapshot_management():
 
         # Log snapshots
         rho = [[0.5, 0], [0, 0.5]]
-        snap1 = journal.log_snapshot(q_id, 0, rho, [0.5, 0.5], 0.69, 0.69, 0.5, 0.0)
-        snap2 = journal.log_snapshot(q_id, 1, rho, [0.3, 0.7], 0.61, 0.61, 0.58, 0.2)
+        journal.log_snapshot(q_id, 0, rho, [0.5, 0.5], 0.69, 0.69, 0.5, 0.0)
+        journal.log_snapshot(q_id, 1, rho, [0.3, 0.7], 0.61, 0.61, 0.58, 0.2)
 
         snapshots = journal.get_snapshots(q_id)
         assert len(snapshots) == 2
@@ -139,19 +139,19 @@ def test_event_logging():
         snap_id = journal.log_snapshot(q_id, 0, [[0.5, 0], [0, 0.5]], [0.5, 0.5], 0.69, 0.69, 0.5, 0.0)
 
         # Log update
-        ev1 = journal.log_update(
+        journal.log_update(
             snap_id, "arg1", "Argument text", "support", 0, 0.7,
             [0.5, 0.5], [0.3, 0.7], "Note about update"
         )
 
         # Log collapse
-        ev2 = journal.log_collapse(snap_id, "Collapsed to stance 0")
+        journal.log_collapse(snap_id, "Collapsed to stance 0")
 
         # Log reopen
-        ev3 = journal.log_reopen(snap_id, "Reopened")
+        journal.log_reopen(snap_id, "Reopened")
 
         # Log change of mind
-        ev4 = journal.log_change_of_mind(
+        journal.log_change_of_mind(
             snap_id, "arg2", "Counter-argument", "oppose", 0, 0.5,
             [0.3, 0.7], [0.6, 0.4], "Changed mind"
         )
@@ -209,7 +209,7 @@ def test_conclusions():
         session_id = journal.start_session()
         q_id = journal.add_question(session_id, "q1", "Test?", ["A", "B"], [0.5, 0.5], "framing_first_last", "hand")
 
-        conc_id = journal.add_conclusion(q_id, 1, [0.2, 0.8], "Stance B won")
+        journal.add_conclusion(q_id, 1, [0.2, 0.8], "Stance B won")
 
         conclusion = journal.get_conclusion(q_id)
         assert conclusion is not None

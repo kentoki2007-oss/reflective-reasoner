@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from make_synthetic_data import validate_row, validate_file
+from make_synthetic_data import validate_file, validate_row
 
 
 def good_row():
@@ -43,17 +43,20 @@ def test_good_row_is_valid():
 
 
 def test_missing_argument_field_is_rejected_not_crash():
-    row = good_row(); del row["arguments"][0]["kind"]
+    row = good_row()
+    del row["arguments"][0]["kind"]
     assert not validate_row(row).valid
 
 
 def test_malformed_sequence_keeps_pair_alignment():
-    row = good_row(); del row["sequences"][0]["order"]
+    row = good_row()
+    del row["sequences"][0]["order"]
     assert not validate_row(row).valid  # must not raise IndexError
 
 
 def test_different_argument_sets_rejected():
-    row = good_row(); row["sequences"][1]["order"] = ["a1", "a0", "a0"]
+    row = good_row()
+    row["sequences"][1]["order"] = ["a1", "a0", "a0"]
     assert "different argument sets" in errors_of(row)
 
 
@@ -66,52 +69,63 @@ def test_should_differ_needs_real_gap():
 
 
 def test_leak_rejected():
-    row = good_row(); row["order_pairs"][0]["should_differ"] = False
+    row = good_row()
+    row["order_pairs"][0]["should_differ"] = False
     assert "should not differ" in errors_of(row)
 
 
 def test_short_final_target_does_not_crash():
-    row = good_row(); row["sequences"][0]["final_target"] = [1.0]
+    row = good_row()
+    row["sequences"][0]["final_target"] = [1.0]
     assert not validate_row(row).valid
 
 
 def test_negative_pair_index_rejected():
-    row = good_row(); row["order_pairs"][0]["seq_a"] = -1
+    row = good_row()
+    row["order_pairs"][0]["seq_a"] = -1
     assert "out of range" in errors_of(row)
 
 
 def test_identical_order_with_should_differ_rejected():
-    row = good_row(); row["sequences"][1]["order"] = row["sequences"][0]["order"][:]
+    row = good_row()
+    row["sequences"][1]["order"] = row["sequences"][0]["order"][:]
     assert "identical order" in errors_of(row)
 
 
 def test_missing_pattern_rejected():
-    row = good_row(); del row["pattern"]
+    row = good_row()
+    del row["pattern"]
     assert "Missing required field: pattern" in errors_of(row)
 
 
 def test_missing_source_rejected():
-    row = good_row(); del row["source"]
+    row = good_row()
+    del row["source"]
     assert "Missing required field: source" in errors_of(row)
 
 
 def test_invalid_pattern_rejected():
-    row = good_row(); row["pattern"] = "invalid_pattern"
+    row = good_row()
+    row["pattern"] = "invalid_pattern"
     assert "Invalid pattern" in errors_of(row)
 
 
 def test_invalid_source_rejected():
-    row = good_row(); row["source"] = "invalid_source"
+    row = good_row()
+    row["source"] = "invalid_source"
     assert "Invalid source" in errors_of(row)
 
 
 def test_seq_a_equals_seq_b_rejected():
-    row = good_row(); row["order_pairs"][0]["seq_a"] = 0; row["order_pairs"][0]["seq_b"] = 0
+    row = good_row()
+    row["order_pairs"][0]["seq_a"] = 0
+    row["order_pairs"][0]["seq_b"] = 0
     assert "seq_a and seq_b must be different" in errors_of(row)
 
 
 def test_commuting_opposed_requires_no_differ():
-    row = good_row(); row["pattern"] = "commuting_opposed"
+    row = good_row()
+    row["pattern"] = "commuting_opposed"
     # For commuting_opposed, make final targets identical (TV=0)
     row["sequences"][1]["final_target"] = row["sequences"][0]["final_target"][:]
     row["sequences"][1]["target_probs"][-1] = row["sequences"][0]["target_probs"][-1][:]

@@ -19,7 +19,6 @@ from torch import Tensor
 from belief.encoder import ArgumentEncoder, embed_texts
 from belief.state import apply_measurement, init_state, stance_probs
 
-
 # -----------------------------------------------------------------------------
 # Helper functions for synthetic data
 # -----------------------------------------------------------------------------
@@ -698,7 +697,6 @@ def test_strength_init_full_psd_mode():
 def test_init_coherence_diagonal():
     """Test BeliefDataset(init_coherence=0.0) gives a diagonal rho_0."""
     from belief.train import BeliefDataset
-    from belief.state import init_state
 
     with tempfile.TemporaryDirectory() as tmpdir:
         data_path = Path(tmpdir) / "test_data.jsonl"
@@ -739,7 +737,6 @@ def test_init_coherence_diagonal():
 def test_init_coherence_pure():
     """Test BeliefDataset(init_coherence=1.0) gives rho_0 with nonzero off-diagonals on active stances and zeros on padded stances."""
     from belief.train import BeliefDataset
-    from belief.state import init_state
 
     with tempfile.TemporaryDirectory() as tmpdir:
         data_path = Path(tmpdir) / "test_data.jsonl"

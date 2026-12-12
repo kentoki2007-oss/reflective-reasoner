@@ -6,14 +6,16 @@ Run with: pytest tests/test_local_llm.py -v
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import numpy as np
 import torch
+
 from lm.local_llm import (
     FakeLM,
     GenerationConfig,
     TransformersLM,
-    LocalLM,
 )
 
 
@@ -93,6 +95,7 @@ def test_transformerslm_init_defaults():
 def test_llamacpp_experimental():
     """Test LlamaCppLM is marked experimental and has n_threads default 4."""
     import inspect
+
     from lm.local_llm import LlamaCppLM
 
     sig = inspect.signature(LlamaCppLM.__init__)
@@ -115,6 +118,7 @@ def test_chat_template_applied_once():
     # then calls _generate_text. We can't easily mock without complex patching,
     # so we verify the code structure instead.
     import inspect
+
     from lm.local_llm import TransformersLM
 
     # Check that chat() method calls _build_prompt and _generate_text
@@ -136,6 +140,7 @@ def test_chat_template_applied_once():
 def test_generate_and_chat_use_same_generate_text():
     """Test that generate() and chat() both use _generate_text internally."""
     import inspect
+
     from lm.local_llm import TransformersLM
 
     chat_source = inspect.getsource(TransformersLM.chat)
@@ -150,7 +155,6 @@ def test_generate_and_chat_use_same_generate_text():
 # Logprobs alignment tests (marked slow)
 # -----------------------------------------------------------------------------
 
-import pytest
 
 @pytest.mark.slow
 def test_logprobs_alignment_tiny_model():
@@ -240,7 +244,7 @@ def test_fakelm_custom_responses():
     # This is hard with hashlib, so just test the mechanism works
     # by directly checking the internal hash
     prompt = "test"
-    key = str(fake._deterministic_hash(prompt) % 1000)
+    str(fake._deterministic_hash(prompt) % 1000)
     # We can't easily control this, so just verify the method exists
     assert hasattr(fake, '_deterministic_hash')
 

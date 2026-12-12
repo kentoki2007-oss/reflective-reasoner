@@ -5,18 +5,17 @@ Tests for belief._tensor_utils module.
 from __future__ import annotations
 
 import torch
-from torch import Tensor
 
 from belief._tensor_utils import (
+    coherence_l1,
     ensure_batch,
-    remove_batch,
     masked_kl_div,
-    total_variation,
-    shannon_entropy,
     normalized_shannon_entropy,
     purity,
-    coherence_l1,
+    remove_batch,
+    shannon_entropy,
     stance_probs_from_rho,
+    total_variation,
     von_neumann_entropy,
 )
 

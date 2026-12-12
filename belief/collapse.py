@@ -18,17 +18,16 @@ from typing import Literal
 import torch
 from torch import Tensor
 
+from belief._tensor_utils import normalized_shannon_entropy
 from belief.state import (
     BeliefState,
-    normalized_entropy,
     conflict,
-    stance_probs,
-    pure_state,
     is_valid,
+    normalized_entropy,
     project_to_valid,
+    pure_state,
+    stance_probs,
 )
-from belief._tensor_utils import normalized_shannon_entropy
-
 
 TriggerMode = Literal["entropy", "shannon", "conflict", "coherence_time"]
 SelectionMode = Literal["argmax", "sample"]

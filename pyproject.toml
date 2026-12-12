@@ -56,22 +56,14 @@ Issues = "https://github.com/yourusername/reflective-reasoner/issues"
 where = ["."]
 include = ["belief*", "eval*", "scripts*", "tests*"]
 
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-python_files = ["test_*.py"]
-python_classes = ["Test*"]
-python_functions = ["test_*"]
-addopts = "-v --tb=short"
-markers = [
-    "slow: marks tests as slow",
-]
-
 [tool.ruff]
 line-length = 100
 target-version = "py310"
+extend-exclude = [".git", "__pycache__", ".venv", "runs", "results*", "data"]
+
+[tool.ruff.lint]
 select = ["E", "F", "I", "UP", "W"]
 ignore = ["E501", "UP006"]
-extend-exclude = [".git", "__pycache__", ".venv", "runs", "results*", "data"]
 
 [tool.black]
 line-length = 100

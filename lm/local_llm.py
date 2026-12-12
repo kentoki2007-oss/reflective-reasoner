@@ -10,12 +10,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import os
-import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any, Optional
 
 import numpy as np
 import torch
@@ -43,7 +39,7 @@ class LocalLM(ABC):
     """Abstract base class for local language models."""
 
     @abstractmethod
-    def generate(self, prompt: str, config: Optional[GenerationConfig] = None) -> str:
+    def generate(self, prompt: str, config: GenerationConfig | None = None) -> str:
         """Generate text from a prompt."""
         pass
 
@@ -53,7 +49,7 @@ class LocalLM(ABC):
         pass
 
     @abstractmethod
-    def chat(self, messages: list[dict[str, str]], config: Optional[GenerationConfig] = None) -> str:
+    def chat(self, messages: list[dict[str, str]], config: GenerationConfig | None = None) -> str:
         """Generate response from chat messages."""
         pass
 
@@ -178,7 +174,7 @@ class TransformersLM(LocalLM):
             self.model = self.model.to(self.device)
 
         self.model.eval()
-        logger.info(f"Model loaded successfully")
+        logger.info("Model loaded successfully")
 
         # Detect chat template
         self.has_chat_template = hasattr(self.tokenizer, "chat_template") and self.tokenizer.chat_template is not None
@@ -214,7 +210,7 @@ class TransformersLM(LocalLM):
                 break
         return text.strip()
 
-    def _generate_text(self, prompt: str, config: Optional[GenerationConfig] = None) -> str:
+    def _generate_text(self, prompt: str, config: GenerationConfig | None = None) -> str:
         """Core generation logic used by both generate() and chat()."""
         if config is None:
             config = GenerationConfig()
@@ -243,7 +239,7 @@ class TransformersLM(LocalLM):
         # Apply stop strings
         return self._apply_stop_strings(response, config)
 
-    def generate(self, prompt: str, config: Optional[GenerationConfig] = None) -> str:
+    def generate(self, prompt: str, config: GenerationConfig | None = None) -> str:
         """Generate text from a prompt string."""
         # If prompt looks like it might be a chat, wrap it
         if "\n\nUser:" in prompt or "\n\nAssistant:" in prompt or "System:" in prompt:
@@ -255,7 +251,7 @@ class TransformersLM(LocalLM):
 
         return self._generate_text(full_prompt, config)
 
-    def chat(self, messages: list[dict[str, str]], config: Optional[GenerationConfig] = None) -> str:
+    def chat(self, messages: list[dict[str, str]], config: GenerationConfig | None = None) -> str:
         """Generate response from chat messages. Applies chat template exactly once."""
         prompt = self._build_prompt(messages)
         return self._generate_text(prompt, config)
@@ -361,7 +357,7 @@ class LlamaCppLM(LocalLM):
                 break
         return text.strip()
 
-    def _generate_text(self, prompt: str, config: Optional[GenerationConfig] = None) -> str:
+    def _generate_text(self, prompt: str, config: GenerationConfig | None = None) -> str:
         """Core generation logic."""
         if config is None:
             config = GenerationConfig()
@@ -380,11 +376,11 @@ class LlamaCppLM(LocalLM):
         text = output["choices"][0]["text"]
         return self._apply_stop_strings(text, config)
 
-    def generate(self, prompt: str, config: Optional[GenerationConfig] = None) -> str:
+    def generate(self, prompt: str, config: GenerationConfig | None = None) -> str:
         """Generate text from a prompt."""
         return self._generate_text(prompt, config)
 
-    def chat(self, messages: list[dict[str, str]], config: Optional[GenerationConfig] = None) -> str:
+    def chat(self, messages: list[dict[str, str]], config: GenerationConfig | None = None) -> str:
         """Generate response from chat messages using llama.cpp chat format."""
         if config is None:
             config = GenerationConfig()
@@ -498,7 +494,7 @@ class FakeLM(LocalLM):
         """Create a new deterministic RNG with the given seed."""
         return np.random.default_rng(seed)
 
-    def generate(self, prompt: str, config: Optional[GenerationConfig] = None) -> str:
+    def generate(self, prompt: str, config: GenerationConfig | None = None) -> str:
         self.call_count += 1
         key = str(self._deterministic_hash(prompt) % 1000)
         if key in self.responses:
@@ -514,7 +510,7 @@ class FakeLM(LocalLM):
         stance = int(rng.integers(0, 3))
         return rng.choice(templates).format(stance)
 
-    def chat(self, messages: list[dict[str, str]], config: Optional[GenerationConfig] = None) -> str:
+    def chat(self, messages: list[dict[str, str]], config: GenerationConfig | None = None) -> str:
         prompt = "\n".join(f"{m['role']}: {m['content']}" for m in messages)
         return self.generate(prompt, config)
 

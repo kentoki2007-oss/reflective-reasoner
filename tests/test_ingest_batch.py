@@ -4,16 +4,16 @@ Run with: pytest tests/test_ingest_batch.py -v
 """
 
 import json
+import sys
 import tempfile
 from pathlib import Path
 
-import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from ingest_batch import (
-    strip_markdown_fences,
-    extract_jsonl_lines,
     compute_stance_signature,
+    extract_jsonl_lines,
     ingest_batch,
+    strip_markdown_fences,
 )
 
 

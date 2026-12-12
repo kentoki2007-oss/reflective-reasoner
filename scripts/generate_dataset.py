@@ -10,12 +10,12 @@ from __future__ import annotations
 
 import json
 import random
+import sys
 from pathlib import Path
 from typing import Any
 
-import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from make_synthetic_data import validate_row, PATTERNS, VALID_PATTERNS
+from make_synthetic_data import VALID_PATTERNS, validate_row
 
 
 def exact_normalize(probs: list[float]) -> list[float]:
@@ -27,11 +27,11 @@ def exact_normalize(probs: list[float]) -> list[float]:
     if total <= 0:
         n = len(probs)
         return [round(1.0 / n, 4)] * n
-    
+
     # Scale to integers (10000 = 1.0 at 4 decimals)
     scaled = [round(p * 10000) for p in probs]
     sum_scaled = sum(scaled)
-    
+
     # Normalize to exactly 10000
     diff = 10000 - sum_scaled
     if diff != 0:
@@ -44,21 +44,21 @@ def exact_normalize(probs: list[float]) -> list[float]:
             if adj != 0 and scaled[i] + adj >= 0:
                 scaled[i] += adj
                 diff -= adj
-    
+
     # Handle remaining diff
     if diff != 0:
         max_idx = max(range(len(scaled)), key=lambda i: scaled[i])
         scaled[max_idx] += diff
-    
+
     # Ensure non-negative
     scaled = [max(0, s) for s in scaled]
-    
+
     # Final correction to exactly 10000
     sum_scaled = sum(scaled)
     if sum_scaled != 10000:
         max_idx = max(range(len(scaled)), key=lambda i: scaled[i])
         scaled[max_idx] += 10000 - sum_scaled
-    
+
     return [s / 10000.0 for s in scaled]
 
 

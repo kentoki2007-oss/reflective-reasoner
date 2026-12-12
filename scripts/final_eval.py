@@ -32,22 +32,18 @@ from torch.utils.data import DataLoader
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from belief.checkpoint import load_encoder
-from belief.encoder import ArgumentEncoder
 from belief.losses import TrainConfig
-from belief.state import init_state, stance_probs, apply_measurement
 from belief.train import (
     BeliefDataset,
     collate_fn,
     evaluate,
-    evaluate_order_pairs,
-    CommutativeEncoder,
 )
 
 
 def load_questions(data_path: Path) -> list[dict[str, Any]]:
     """Load all questions from JSONL file."""
     questions = []
-    with open(data_path, "r", encoding="utf-8") as f:
+    with open(data_path, encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if line:
@@ -57,7 +53,7 @@ def load_questions(data_path: Path) -> list[dict[str, Any]]:
 
 def load_splits(splits_path: Path) -> dict[str, Any]:
     """Load splits from JSON file."""
-    with open(splits_path, "r", encoding="utf-8") as f:
+    with open(splits_path, encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -309,7 +305,7 @@ Examples:
     checkpoint_K_max = enc_config.get("K_max", 5)
     checkpoint_use_attention = enc_config.get("use_attention", False)
 
-    print(f"Checkpoint encoder config:")
+    print("Checkpoint encoder config:")
     print(f"  mode: {checkpoint_mode}")
     print(f"  strength_init: {checkpoint_strength_init}")
     print(f"  init_coherence: {checkpoint_init_coherence}")
@@ -381,7 +377,7 @@ Examples:
             print("Baseline data leakage check passed.")
         else:
             print("Baseline data leakage check passed or warnings issued (--allow-unverified flag set or empty qids marked UNVERIFIED).")
-        print(f"\nEvaluating baseline model on test split...")
+        print("\nEvaluating baseline model on test split...")
         baseline_metrics = evaluate_on_questions(baseline_encoder, test_questions, eval_config, args.device)
 
     # Compute do-nothing baseline

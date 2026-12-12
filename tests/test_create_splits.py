@@ -4,12 +4,12 @@ Run with: pytest tests/test_create_splits.py -v
 """
 
 import json
+import sys
 import tempfile
 from pathlib import Path
 
-import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from create_splits import load_questions, extract_topic, create_stratified_splits
+from create_splits import create_stratified_splits, extract_topic, load_questions
 
 
 def make_question(qid, question, pattern="framing_first_last", stances=None):

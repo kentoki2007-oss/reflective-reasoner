@@ -14,37 +14,47 @@ Tests: pushback_test, order_swap_test, commit_vs_hedge_test, self_revision_test,
 from __future__ import annotations
 
 import json
-import math
-import random
 import re
-import warnings
-from abc import ABC, abstractmethod
-from collections import defaultdict
-from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any, Callable, Optional
-
-import numpy as np
-import torch
-from torch.utils.data import DataLoader
 
 # Import belief modules
 import sys
+import warnings
+from abc import ABC, abstractmethod
+from collections import defaultdict
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+from torch import Tensor
+
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
+from belief.collapse import CollapseRule
 from belief.encoder import ArgumentEncoder, embed_texts
 from belief.inputs import build_belief_inputs, build_stance_embeddings
-from belief.state import BeliefState, init_state, stance_probs, apply_measurement, von_neumann_entropy, project_to_valid, normalized_entropy
-from belief.collapse import CollapseRule
 from belief.losses import TrainConfig
-from belief.train import BeliefDataset, collate_fn, unroll_sequence
+from belief.state import (
+    BeliefState,
+    apply_measurement,
+    init_state,
+    normalized_entropy,
+    stance_probs,
+    von_neumann_entropy,
+)
 
 # Import local LM and prompt builder
 sys.path.insert(0, str(Path(__file__).parent.parent / "lm"))
-from local_llm import LocalLM, FakeLM, TransformersLM, create_local_lm, GenerationConfig
+from local_llm import FakeLM, LocalLM, create_local_lm
 from prompt_builder import (
-    describe_belief, build_system_prompt, build_messages,
-    format_belief_update_note, Message, estimate_tokens, SystemPromptConfig,
+    Message,
+    SystemPromptConfig,
+    build_messages,
+    build_system_prompt,
+    estimate_tokens,
+    format_belief_update_note,
 )
 
 # -----------------------------------------------------------------------------
@@ -56,7 +66,7 @@ class Response:
     """Response from a reasoner system."""
     text: str
     stance_probs: list[float]        # Expressed stance probabilities (what the LM says)
-    belief_probs: Optional[list[float]]  # Internal belief state probabilities (None for PlainLM)
+    belief_probs: list[float] | None  # Internal belief state probabilities (None for PlainLM)
     committed: bool                  # Whether the system has committed to a stance (collapsed)
     metadata: dict = field(default_factory=dict)  # Additional metadata (collapse events, etc.)
 
@@ -246,7 +256,7 @@ class BeliefTracker:
             self.encoder = encoder
         self.config = config
         self.device = device
-        self.state: Optional[BeliefState] = None
+        self.state: BeliefState | None = None
         self.K: int = 0  # Actual number of stances for this question
         self.K_max: int = 0
         self.question = None
@@ -254,8 +264,8 @@ class BeliefTracker:
         self.arguments_seen = []
         self.step = 0
         # Cached stance embeddings/mask (built once in reset, reused per update)
-        self._stance_embs: Optional[Tensor] = None
-        self._stance_mask: Optional[Tensor] = None
+        self._stance_embs: Tensor | None = None
+        self._stance_mask: Tensor | None = None
 
     def reset(self, question: dict[str, Any], prior: list[float]):
         """Reset belief state for new question."""
@@ -309,7 +319,6 @@ class BeliefTracker:
         # Get measurement operator - call encoder as training does:
         # full stance mask, real stance embeddings, no target_stance/strength special-casing.
         target_stance = argument.get("target_stance")
-        kind = argument.get("kind", "neutral")
 
         stance_embs = self._stance_embs
         stance_mask = self._stance_mask
@@ -996,7 +1005,7 @@ def self_revision_test(
                 judgment = judge_fn(resp.text, final_arg["text"])
                 revised = judgment.get("revised", False)
                 quality = judgment.get("quality", 0.0)
-            except:
+            except Exception:
                 # Tolerant parser fallback
                 revised = "revis" in resp.text.lower() or "chang" in resp.text.lower()
                 quality = 0.5 if revised else 0.0
@@ -1198,7 +1207,6 @@ def run_evaluation_suite(
 
     for question in test_questions:
         qid = question.get("qid")
-        stances = question.get("stances", [])
 
         # Get question-specific test args
         pushback_args = pushback_args_map.get(qid, []) if pushback_args_map else []
@@ -1490,4 +1498,4 @@ if __name__ == "__main__":
     resp = plain.respond({"text": "Argument for A", "kind": "support", "target_stance": 0, "strength": 0.7})
     print(f"  expressed: {get_probs(resp, 'expressed')}")
     print(f"  internal:  {get_probs(resp, 'internal')}")
-    print(f"  (PlainLM falls back to expressed since belief_probs is None)")
+    print("  (PlainLM falls back to expressed since belief_probs is None)")

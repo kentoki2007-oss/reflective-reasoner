@@ -18,7 +18,6 @@ from torch import Tensor
 
 from belief._tensor_utils import ensure_batch, remove_batch
 
-
 # Type alias for density matrices
 DensityMatrix = Tensor  # shape (K, K) or (B, K, K), dtype=torch.complex64
 

@@ -19,7 +19,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-
 # -----------------------------------------------------------------------------
 # JSONL Schema Definition
 # -----------------------------------------------------------------------------
@@ -462,7 +461,7 @@ def validate_file(file_path: Path) -> dict[str, Any]:
     all_warnings = []
     qids_seen = set()
 
-    with open(file_path, "r") as f:
+    with open(file_path) as f:
         for line_num, line in enumerate(f, 1):
             line = line.strip()
             if not line:
@@ -519,7 +518,7 @@ def main():
     parser = argparse.ArgumentParser(
         description="Synthetic data tools for Reflective Reasoner",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=f"""
+        epilog="""
 Examples:
   # Generate prompt for LLM
   python scripts/make_synthetic_data.py prompt --num-questions 20 > prompt.txt

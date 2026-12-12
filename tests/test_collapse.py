@@ -8,18 +8,15 @@ All tests run on CPU in under 10 seconds.
 import pytest
 import torch
 
-from belief.state import (
-    init_state,
-    BeliefState,
-    normalized_entropy,
-    conflict,
-    stance_probs,
-    is_valid,
-    project_to_valid,
-)
 from belief.collapse import CollapseRule, run_sequence
 from belief.losses import TrainConfig
-
+from belief.state import (
+    BeliefState,
+    init_state,
+    is_valid,
+    normalized_entropy,
+    stance_probs,
+)
 
 # ============================================================================
 # Test Fixtures
@@ -565,7 +562,7 @@ class TestCoherenceTimeTrigger:
 
         # First check accumulates tau
         rule.check(state)
-        tau_after_1 = rule._tau
+        tau_after_1 = rule._tau  # noqa: F841
 
         # Second check should collapse and reset tau
         event = rule.check(state)
@@ -726,7 +723,7 @@ class TestShannonTrigger:
         import warnings
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
-            event = rule.check(state)
+            rule.check(state)  # noqa: F841
             # Should warn about near-pure state
             assert len(w) == 1
             assert "near-pure state" in str(w[0].message)
@@ -747,7 +744,7 @@ class TestEntropyTriggerWarning:
         import warnings
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
-            event = rule.check(state)
+            rule.check(state)  # noqa: F841
             # Should warn about near-pure state
             assert len(w) == 1
             assert "near-pure state" in str(w[0].message)
@@ -767,7 +764,7 @@ class TestEntropyTriggerWarning:
         import warnings
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
-            event = rule.check(state)
+            event = rule.check(state)  # noqa: F841
             assert len(w) == 1
             # With threshold=0, it should still collapse (0 >= 0)
             assert event is not None
@@ -789,7 +786,7 @@ class TestConflictTriggerWithPureState:
         import warnings
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
-            event = rule.check(state)
+            event = rule.check(state)  # noqa: F841
             # Should NOT warn
             assert len(w) == 0
             # Should collapse since conflict (0.67) > threshold (0.5)

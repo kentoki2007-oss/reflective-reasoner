@@ -3,15 +3,16 @@ Tests for data_augmentation module.
 """
 
 import torch
+
 from belief.data_augmentation import (
-    mixup_embeddings,
-    sequence_reorder,
+    augment_training_batch,
+    curriculum_scheduler,
+    gradient_monitor,
     inject_embedding_noise,
     label_smooth_targets,
+    mixup_embeddings,
+    sequence_reorder,
     stance_probs_to_soft_targets,
-    gradient_monitor,
-    curriculum_scheduler,
-    augment_training_batch,
 )
 
 
@@ -69,7 +70,7 @@ class TestSequenceReorder:
     def test_reorder_changes_order(self):
         """Test that reordering actually changes order with high prob."""
         sequences = [["a", "b", "c", "d"] * 10]  # Long sequence
-        result = sequence_reorder(sequences, reorder_prob=1.0, max_swaps=5)
+        sequence_reorder(sequences, reorder_prob=1.0, max_swaps=5)
         # At least one swap should happen
         # Note: could theoretically swap back, but unlikely with many swaps
 

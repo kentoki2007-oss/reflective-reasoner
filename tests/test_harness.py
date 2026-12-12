@@ -4,33 +4,33 @@ Tests for the evaluation harness module.
 Run with: pytest tests/test_harness.py -v
 """
 
+import math
 import sys
 import warnings
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from eval.harness import (
+    BeliefCommutative,
+    BeliefNoCollapse,
+    BeliefTracker,
+    BeliefWithCollapse,
+    FakeLM,
+    PlainLM,
     ReasonerSystem,
     Response,
-    FakeLM,
-    classify_stance,
-    PlainLM,
-    BeliefNoCollapse,
-    BeliefWithCollapse,
-    BeliefCommutative,
-    BeliefTracker,
-    pushback_test,
-    order_swap_test,
-    commit_vs_hedge_test,
-    self_revision_test,
-    math_probe,
-    bootstrap_ci,
-    run_evaluation_suite,
-    results_to_json,
-    results_to_markdown,
     TestResult,
     aggregate_results_over_questions,
+    bootstrap_ci,
+    classify_stance,
+    commit_vs_hedge_test,
     create_systems_with_fake_lm,
+    math_probe,
+    order_swap_test,
+    pushback_test,
+    results_to_json,
+    results_to_markdown,
+    self_revision_test,
 )
 
 
@@ -59,9 +59,9 @@ class MockEncoder:
 def test_fake_lm():
     """Test FakeLM deterministic generation."""
     lm = FakeLM(seed=42)
-    r1 = lm.generate("test prompt 1")
-    r2 = lm.generate("test prompt 2")
-    r3 = lm.generate("test prompt 1")  # Same prompt should give same response
+    lm.generate("test prompt 1")
+    lm.generate("test prompt 2")
+    lm.generate("test prompt 1")  # Same prompt should give same response
 
     assert lm.call_count == 3
     # Same prompt hash should give same response
@@ -276,7 +276,7 @@ def test_belief_stays_near_committed_after_neutral():
     system.reset(question, [0.33, 0.34, 0.33])
 
     # Step 1: strong argument for A
-    resp1 = system.respond({"text": "Strong argument for A", "kind": "support", "target_stance": 0, "strength": 1.0})
+    system.respond({"text": "Strong argument for A", "kind": "support", "target_stance": 0, "strength": 1.0})
     # Step 2: another strong argument - should trigger collapse (conflict high)
     resp2 = system.respond({"text": "Another strong argument for A", "kind": "support", "target_stance": 0, "strength": 1.0})
 
@@ -304,8 +304,8 @@ def test_belief_tracker_uses_config_init_coherence():
     """Regression test for Fix 2: BeliefTracker.reset uses config.init_coherence,
     not hardcoded 0.0. With init_coherence=0.5, rho_0 should have higher purity
     than the incoherent (coherence=0.0) case."""
-    from belief.losses import TrainConfig
     from belief._tensor_utils import purity
+    from belief.losses import TrainConfig
 
     encoder = MockEncoder(K_max=3)
 
@@ -840,7 +840,6 @@ def test_math_probe():
     assert 0 <= result.metrics["accuracy"] <= 1
 
 
-import math
 
 def test_bootstrap_ci():
     """Test bootstrap confidence intervals."""

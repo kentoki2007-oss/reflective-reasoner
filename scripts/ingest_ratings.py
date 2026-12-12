@@ -27,7 +27,7 @@ from typing import Any
 def load_jsonl(path: Path) -> list[dict]:
     """Load JSONL file."""
     data = []
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if line:
@@ -46,7 +46,7 @@ def save_jsonl(data: list[dict], path: Path) -> None:
 def load_ratings(csv_path: Path) -> list[dict]:
     """Load ratings from CSV."""
     ratings = []
-    with open(csv_path, "r", encoding="utf-8") as f:
+    with open(csv_path, encoding="utf-8") as f:
         reader = csv.DictReader(f)
         for row in reader:
             ratings.append(row)
@@ -240,8 +240,6 @@ def build_human_question(
     """
     qid = pair["qid"]
 
-    K = len(original_q["stances"])
-
     # Create sequences with human-aggregated targets
     # The order strings are pipe-separated argument IDs
     order_a = pair["ordering_a"].split("|")
@@ -405,7 +403,7 @@ def ingest_ratings(
         "tv_threshold": tv_threshold,
     }
 
-    print(f"\nIngestion complete:")
+    print("\nIngestion complete:")
     print(f"  Input questions:        {stats['input_questions']}")
     print(f"  Rating rows:            {stats['rating_rows']}")
     print(f"  Aggregated (n>={min_n}):   {stats['aggregated_pairs']}")

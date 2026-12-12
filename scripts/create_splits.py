@@ -24,7 +24,7 @@ import numpy as np
 def load_questions(data_path: Path) -> list[dict[str, Any]]:
     """Load all questions from JSONL file."""
     questions = []
-    with open(data_path, "r") as f:
+    with open(data_path) as f:
         for line in f:
             line = line.strip()
             if line:
@@ -163,7 +163,7 @@ def main():
     )
 
     # Print summary
-    print(f"\nSplit summary:")
+    print("\nSplit summary:")
     print(f"  Train: {splits['metadata']['n_train']} questions")
     print(f"  Val:   {splits['metadata']['n_val']} questions")
     print(f"  Test:  {splits['metadata']['n_test']} questions")

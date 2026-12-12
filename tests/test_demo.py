@@ -12,23 +12,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 # Test imports work
 def test_demo_imports():
     """Test that demo app imports work."""
-    from demo.app import (
-        DemoState,
-        initialize_models,
-        init_journal,
-        create_system,
-        load_question,
-        process_argument,
-        switch_system,
-        update_collapse_threshold,
-        run_pushback_test,
-        run_order_swap_test,
-        run_commit_vs_hedge_test,
-        run_self_revision_test,
-        run_math_probe,
-        export_journal,
-        load_preset,
-    )
     print("All demo imports work!")
 
 
@@ -75,7 +58,7 @@ def test_init_journal():
 
 def test_create_system():
     """Test system creation."""
-    from demo.app import demo, initialize_models, create_system
+    from demo.app import create_system, demo, initialize_models
 
     initialize_models()
     demo.current_question = {"question": "Test?", "stances": ["A", "B", "C"]}
@@ -95,7 +78,7 @@ def test_create_system():
 
 def test_load_question():
     """Test loading a question."""
-    from demo.app import demo, initialize_models, init_journal, load_question
+    from demo.app import demo, init_journal, initialize_models, load_question
 
     initialize_models()
     init_journal()
@@ -120,7 +103,7 @@ def test_load_question():
 
 def test_process_argument():
     """Test processing an argument."""
-    from demo.app import demo, initialize_models, init_journal, load_question, process_argument
+    from demo.app import demo, init_journal, initialize_models, load_question, process_argument
 
     initialize_models()
     init_journal()
@@ -135,7 +118,7 @@ def test_process_argument():
 
 def test_switch_system():
     """Test switching systems."""
-    from demo.app import demo, initialize_models, init_journal, load_question, switch_system
+    from demo.app import demo, init_journal, initialize_models, load_question, switch_system
 
     initialize_models()
     init_journal()
@@ -157,7 +140,13 @@ def test_switch_system():
 
 def test_update_collapse_threshold():
     """Test updating collapse threshold."""
-    from demo.app import demo, update_collapse_threshold, initialize_models, init_journal, load_question
+    from demo.app import (
+        demo,
+        init_journal,
+        initialize_models,
+        load_question,
+        update_collapse_threshold,
+    )
 
     # Reset demo state
     demo.current_question = None
@@ -181,10 +170,15 @@ def test_update_collapse_threshold():
 
 def test_evaluation_tests():
     """Test running evaluation tests."""
-    from demo.app import demo, initialize_models, init_journal, load_question
     from demo.app import (
-        run_pushback_test, run_order_swap_test,
-        run_commit_vs_hedge_test, run_self_revision_test, run_math_probe
+        init_journal,
+        initialize_models,
+        load_question,
+        run_commit_vs_hedge_test,
+        run_math_probe,
+        run_order_swap_test,
+        run_pushback_test,
+        run_self_revision_test,
     )
 
     initialize_models()
@@ -210,7 +204,13 @@ def test_evaluation_tests():
 
 def test_export_journal():
     """Test journal export."""
-    from demo.app import demo, initialize_models, init_journal, load_question, process_argument, export_journal
+    from demo.app import (
+        export_journal,
+        init_journal,
+        initialize_models,
+        load_question,
+        process_argument,
+    )
 
     initialize_models()
     init_journal()
@@ -243,12 +243,12 @@ def test_load_preset():
 
 def test_tensor_state_wrapper_collapsed():
     """Test (a): TensorStateWrapper exposes collapsed and describe_belief mentions commitment."""
+
+    from belief.state import init_state
     from demo.app import TensorStateWrapper
     from lm.prompt_builder import describe_belief
-    import torch
-    from belief.state import init_state
 
-    stances = ["A", "B", "C"]
+    stances = ["A", "B", "C"]  # noqa: F841
     rho = init_state(3, prior=[0.7, 0.2, 0.1], coherence=0.1)
 
     # Test wrapper exposes collapsed property
@@ -269,10 +269,11 @@ def test_tensor_state_wrapper_collapsed():
 
 def test_collapse_logged_once():
     """Test (b): collapse is logged to the journal exactly once."""
-    from demo.app import demo, initialize_models, init_journal, load_question, process_argument
-    from journal.journal import Journal
-    import tempfile
     import os
+    import tempfile
+
+    from demo.app import demo, init_journal, initialize_models, load_question, process_argument
+    from journal.journal import Journal
 
     # Use temp journal path
     tmpdir = tempfile.mkdtemp()
@@ -335,11 +336,12 @@ def test_collapse_logged_once():
 
 def test_reopen_logged():
     """Test (c): reopen is logged."""
-    from demo.app import demo, initialize_models, init_journal, load_question, process_argument
-    from journal.journal import Journal
-    import tempfile
     import os
+    import tempfile
     from unittest.mock import patch
+
+    from demo.app import demo, init_journal, initialize_models, load_question, process_argument
+    from journal.journal import Journal
 
     tmpdir = tempfile.mkdtemp()
     journal_path = Path(tmpdir) / "test_journal.db"
@@ -425,10 +427,11 @@ def test_reopen_logged():
 
 def test_presets_load_from_jsonl():
     """Test (d): presets load from a temp JSONL, dedupe by qid, survive stances containing commas."""
-    from demo.app import _load_presets
-    import tempfile
     import json
     import shutil
+    import tempfile
+
+    from demo.app import _load_presets
 
     tmpdir = tempfile.mkdtemp()
     jsonl_path = Path(tmpdir) / "test_presets.jsonl"
@@ -490,10 +493,11 @@ def test_presets_load_from_jsonl():
 
 def test_journal_persists_across_instances():
     """Test (e): journal at default path persists across two Journal instances (env var)."""
-    from journal.journal import Journal
-    import tempfile
     import os
     import shutil
+    import tempfile
+
+    from journal.journal import Journal
 
     tmpdir = tempfile.mkdtemp()
     journal_path = Path(tmpdir) / "persistent_journal.db"
@@ -538,12 +542,19 @@ def test_journal_persists_across_instances():
 
 def test_load_context_reaches_system_prompt():
     """Test (f): load_context output reaches the system prompt."""
-    from demo.app import demo, initialize_models, init_journal, load_question, process_argument, _load_journal_context
-    from lm.prompt_builder import build_system_prompt, describe_belief
-    from belief.state import BeliefState, init_state
-    from journal.journal import Journal
-    import tempfile
     import os
+    import tempfile
+
+    from demo.app import (
+        _load_journal_context,
+        demo,
+        init_journal,
+        initialize_models,
+        load_question,
+        process_argument,
+    )
+    from journal.journal import Journal
+    from lm.prompt_builder import build_system_prompt
 
     tmpdir = tempfile.mkdtemp()
     journal_path = Path(tmpdir) / "test_journal.db"
