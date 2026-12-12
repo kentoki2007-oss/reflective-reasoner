@@ -44,7 +44,6 @@ from eval.harness import (
 from journal.journal import Journal
 from lm.local_llm import LocalLM
 from lm.prompt_builder import (
-    build_system_prompt,
     describe_belief,
     format_belief_update_note,
 )
