@@ -636,7 +636,7 @@ def load_question(question_text: str, stances_text: str, prior_text: str, patter
     except Exception:
         traceback.print_exc()  # journal problems must not stop the demo
 
-    # Load journal context for this question (if any previous sessions)
+       # Load journal context for this question (if any previous sessions)
     journal_ctx = _load_journal_context()
     if journal_ctx and demo.system is not None and hasattr(demo.system, "tracker"):
         # Rebuild system prompt with journal context
@@ -647,6 +647,8 @@ def load_question(question_text: str, stances_text: str, prior_text: str, patter
         # Update the system's prompt - we need to rebuild or the next respond will use it
         # The respond method builds the prompt fresh each time, so we just need to ensure
         # the state has the right info. The journal_ctx will be passed in build_system_prompt.
+
+    natural, debug = _belief_displays()
 
     natural, debug = _belief_displays()
     summary = (
