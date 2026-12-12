@@ -1,0 +1,85 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "reflective-reasoner"
+version = "0.1.0"
+description = "A quantum-inspired belief state model for reflective reasoning with order effects"
+readme = "README.md"
+license = {file = "LICENSE"}
+authors = [
+    {name = "Reflective Reasoner Contributors"}
+]
+requires-python = ">=3.10"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "torch>=2.0.0",
+    "numpy>=1.24.0",
+    "sentence-transformers>=2.2.0",
+    "scikit-learn>=1.3.0",
+    "tqdm>=4.66.0",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+experiment = [
+    "matplotlib>=3.7.0",
+    "pandas>=2.0.0",
+]
+test = [
+    "pytest>=7.4.0",
+    "pytest-cov>=4.1.0",
+]
+dev = [
+    "ruff>=0.1.0",
+    "mypy>=1.0.0",
+    "black>=23.0.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/yourusername/reflective-reasoner"
+Repository = "https://github.com/yourusername/reflective-reasoner"
+Issues = "https://github.com/yourusername/reflective-reasoner/issues"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["belief*", "eval*", "scripts*", "tests*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = "-v --tb=short"
+markers = [
+    "slow: marks tests as slow",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+select = ["E", "F", "I", "UP", "W"]
+ignore = ["E501", "UP006"]
+extend-exclude = [".git", "__pycache__", ".venv", "runs", "results*", "data"]
+
+[tool.black]
+line-length = 100
+target-version = ["py310"]
+extend-exclude = [".git", "__pycache__", ".venv", "runs", "results*", "data"]
+
+[tool.mypy]
+python_version = "3.10"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = false
+ignore_missing_imports = true
