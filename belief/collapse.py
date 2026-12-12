@@ -51,6 +51,8 @@ class CollapseRule:
             - "coherence_time": accumulate tension tau += normalized_entropy(rho) * dt;
               collapse when tau >= threshold (reset tau after collapse)
         threshold: Float threshold for the trigger.
+            For "conflict" trigger, max meaningful value is 1 - 1/K (e.g., 0.667 for K=3, 0.8 for K=5).
+            If threshold exceeds this, a one-time UserWarning is emitted on first check.
         selection: How to pick the collapsed stance.
             - "argmax": pick stance with highest probability
             - "sample": sample from stance_probs using generator
@@ -65,6 +67,12 @@ class CollapseRule:
         reopen_threshold: If a later argument's Born probability is below this
             value, the evidence was highly surprising, so lift the collapse flag
             and allow the state to evolve again. Event type "reopened" is logged.
+            Note: For soft projector M = (1-s)I + s|v><v|, born_prob = tr(rho M^2) >= (1-s)^2.
+            With s=0.5 this is >= 0.25, so reopen_threshold=0.01 can never be met for typical strengths.
+            Only very strong arguments (strength > ~0.9) can produce low enough born_prob.
+        reopen_drop: If the probability of the collapsed stance drops by more than this
+            value across a single update, reopen the state (default 0.25).
+            This provides a practical reopen criterion that works for moderate strengths.
     """
 
     trigger: TriggerMode = "conflict"
@@ -75,6 +83,7 @@ class CollapseRule:
     leak: float = 0.05
     refractory_steps: int = 2
     reopen_threshold: float = 0.01
+    reopen_drop: float = 0.25
 
     def __post_init__(self):
         """Validate parameters on creation."""
@@ -92,6 +101,8 @@ class CollapseRule:
             raise ValueError(f"threshold must be >= 0, got {self.threshold}")
         if self.reopen_threshold < 0:
             raise ValueError(f"reopen_threshold must be >= 0, got {self.reopen_threshold}")
+        if not 0 <= self.reopen_drop <= 1:
+            raise ValueError(f"reopen_drop must be in [0, 1], got {self.reopen_drop}")
         if self.temperature <= 0:
             raise ValueError(f"temperature must be > 0, got {self.temperature}")
 
@@ -99,11 +110,14 @@ class CollapseRule:
         self._tau: float = 0.0
         # Internal state for refractory period
         self._refractory_remaining: int = 0
+        # Track if we've already warned about conflict threshold > 1 - 1/K
+        self._conflict_threshold_warned: bool = False
 
     def check(
         self,
         state: BeliefState,
         born_prob: float | None = None,
+        probs_before: list[float] | None = None,
         generator: torch.Generator | None = None,
     ) -> dict | None:
         """
@@ -112,6 +126,9 @@ class CollapseRule:
         Args:
             state: The BeliefState to check.
             born_prob: Born probability from the last measurement (for reopening).
+            probs_before: Stance probabilities just before the latest measurement
+                (for reopen_drop criterion). If provided, enables the committed-stance-drop
+                reopen check when state.collapsed is True.
             generator: Optional torch.Generator for reproducible sampling.
 
         Returns:
@@ -119,32 +136,48 @@ class CollapseRule:
                 - type: "collapse" or "reopened"
                 - index: Collapsed stance index
                 - stance: Stance description
-                - probs_before: Stance probabilities before collapse
-                - entropy_before: Normalized entropy before collapse
+                - probs_before: Stance probabilities before collapse (or before reopen)
+                - entropy_before: Normalized entropy before collapse (or before reopen)
                 - trigger_value: The value that triggered the event
                 - step: Current history length (step index)
         """
         # Check for reopening: if collapsed and a surprising argument arrives
-        if state.collapsed and born_prob is not None and born_prob < self.reopen_threshold:
-            # Lift collapse flag and allow evolution again
-            event = {
-                "type": "reopened",
-                "index": state.collapsed_index,
-                "stance": state.stances[state.collapsed_index] if state.collapsed_index is not None else None,
-                "probs_before": stance_probs(state.rho).tolist(),
-                "entropy_before": normalized_entropy(state.rho).item(),
-                "trigger_value": born_prob,
-                "step": len(state.history),
-            }
-            state.collapsed = False
-            state.collapsed_index = None
-            state.history.append(event)
-            # Set refractory on reopen so the state has time to settle before collapsing again
-            self._refractory_remaining = self.refractory_steps
-            return event
-
-        # If already collapsed (and not reopened), no further collapse possible
         if state.collapsed:
+            reopened = False
+            trigger_val = None
+
+            # Criterion 1: Born probability below threshold (for very strong arguments, strength > ~0.9)
+            if born_prob is not None and born_prob < self.reopen_threshold:
+                reopened = True
+                trigger_val = born_prob
+
+            # Criterion 2: Committed stance probability dropped by more than reopen_drop
+            # This works for moderate strengths where born_prob criterion never fires
+            if not reopened and probs_before is not None and state.collapsed_index is not None:
+                current_probs = stance_probs(state.rho).tolist()
+                dropped = probs_before[state.collapsed_index] - current_probs[state.collapsed_index]
+                if dropped > self.reopen_drop:
+                    reopened = True
+                    trigger_val = dropped
+
+            if reopened:
+                event = {
+                    "type": "reopened",
+                    "index": state.collapsed_index,
+                    "stance": state.stances[state.collapsed_index] if state.collapsed_index is not None else None,
+                    "probs_before": probs_before if probs_before is not None else stance_probs(state.rho).tolist(),
+                    "entropy_before": normalized_entropy(state.rho).item(),
+                    "trigger_value": trigger_val,
+                    "step": len(state.history),
+                }
+                state.collapsed = False
+                state.collapsed_index = None
+                state.history.append(event)
+                # Set refractory on reopen so the state has time to settle before collapsing again
+                self._refractory_remaining = self.refractory_steps
+                return event
+
+            # If still collapsed (and not reopened), no further collapse possible
             return None
 
         # If in refractory period, skip collapse check
@@ -152,15 +185,14 @@ class CollapseRule:
             self._refractory_remaining -= 1
             return None
 
-        # Compute trigger value based on mode
+        # Compute trigger value based on mode (compute entropy only once per mode)
         if self.trigger == "entropy":
             trigger_value = normalized_entropy(state.rho).item()
             # Warn if using entropy trigger with near-pure state (von Neumann entropy ~ 0)
-            vn_entropy = normalized_entropy(state.rho).item()
-            if vn_entropy < 0.05:
+            if trigger_value < 0.05:
                 import warnings
                 warnings.warn(
-                    f"CollapseRule: trigger='entropy' with near-pure state (von Neumann entropy={vn_entropy:.4f}). "
+                    f"CollapseRule: trigger='entropy' with near-pure state (von Neumann entropy={trigger_value:.4f}). "
                     "Entropy trigger will never fire on pure states. "
                     "Consider using trigger='conflict' (default) or trigger='shannon' instead.",
                     UserWarning,
@@ -169,11 +201,10 @@ class CollapseRule:
         elif self.trigger == "shannon":
             trigger_value = normalized_shannon_entropy(stance_probs(state.rho)).item()
             # Warn if using shannon trigger with near-pure state (Shannon entropy ~ 0)
-            sh_entropy = normalized_shannon_entropy(stance_probs(state.rho)).item()
-            if sh_entropy < 0.05:
+            if trigger_value < 0.05:
                 import warnings
                 warnings.warn(
-                    f"CollapseRule: trigger='shannon' with near-pure state (normalized Shannon entropy={sh_entropy:.4f}). "
+                    f"CollapseRule: trigger='shannon' with near-pure state (normalized Shannon entropy={trigger_value:.4f}). "
                     "Shannon trigger will never fire on pure states. "
                     "Consider using trigger='conflict' (default) instead.",
                     UserWarning,
@@ -181,6 +212,19 @@ class CollapseRule:
                 )
         elif self.trigger == "conflict":
             trigger_value = conflict(state.rho).item()
+            # Validate conflict threshold against maximum possible value (1 - 1/K)
+            K = state.rho.shape[-1]
+            max_conflict = 1.0 - 1.0 / K
+            if self.threshold > max_conflict and not self._conflict_threshold_warned:
+                import warnings
+                warnings.warn(
+                    f"CollapseRule: trigger='conflict' threshold={self.threshold:.3f} exceeds maximum possible "
+                    f"conflict for K={K} (max={max_conflict:.3f}). Collapse can never fire with this threshold. "
+                    f"Consider lowering threshold to <= {max_conflict:.3f}.",
+                    UserWarning,
+                    stacklevel=2
+                )
+                self._conflict_threshold_warned = True
         else:  # coherence_time
             # dt = 1 per update (could be made configurable)
             dt = 1.0
@@ -290,6 +334,9 @@ def run_sequence(
     entropy_trace = []
 
     for label, M in measurements:
+        # Capture probs_before BEFORE applying measurement
+        probs_before = stance_probs(state.rho).tolist()
+
         # Apply measurement and record in history
         state.update(M, label=label)
 
@@ -298,8 +345,8 @@ def run_sequence(
 
         entropy_trace.append(state.history[-1]["entropy_after"])
 
-        # Check for collapse/reopen
-        event = rule.check(state, born_prob=born_prob_val, generator=generator)
+        # Check for collapse/reopen with probs_before for reopen_drop criterion
+        event = rule.check(state, born_prob=born_prob_val, probs_before=probs_before, generator=generator)
         if event is not None:
             events.append(event)
 

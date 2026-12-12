@@ -1,0 +1,25 @@
+{
+  "best_threshold": 0.45,
+  "max_conflict": 0.8,
+  "K": 5,
+  "all_results": [
+    {
+      "threshold": 0.1,
+      "mean_commit_rate": 0.0,
+      "std_commit_rate": 0.0,
+      "error": "rho shape torch.Size([5, 5]) doesn't match stances count 3"
+    },
+    {
+      "threshold": 0.45000000000000007,
+      "mean_commit_rate": 0.0,
+      "std_commit_rate": 0.0,
+      "error": "rho shape torch.Size([5, 5]) doesn't match stances count 3"
+    },
+    {
+      "threshold": 0.8,
+      "mean_commit_rate": 0.0,
+      "std_commit_rate": 0.0,
+      "error": "rho shape torch.Size([5, 5]) doesn't match stances count 3"
+    }
+  ]
+}

@@ -251,6 +251,12 @@ Examples:
     print(f"Loading model from {args.model_path}")
     encoder, checkpoint_config, checkpoint = load_encoder(args.model_path, device=args.device)
 
+    # Refuse untrained (random init) checkpoints: epoch < 0 means epoch=-1 sentinel
+    checkpoint_epoch = checkpoint.get("epoch", -1)
+    if checkpoint_epoch < 0:
+        print(f"ERROR: Checkpoint has epoch {checkpoint_epoch} (random init, not trained). Aborting.", file=sys.stderr)
+        sys.exit(1)
+
     # Check for train/test and val/test overlap
     checkpoint_train_qids = set(checkpoint.get("train_qids", []))
     checkpoint_val_qids = set(checkpoint.get("val_qids", []))
@@ -277,29 +283,22 @@ Examples:
     overlap_train_test = checkpoint_train_qids & test_qids
     overlap_val_test = checkpoint_val_qids & test_qids
 
+    # Overlap of checkpoint train/val qids with test qids is data leakage and
+    # must always abort, regardless of --allow-unverified (which only covers
+    # missing/empty qids).
     if overlap_train_test:
-        if args.allow_unverified:
-            print(f"WARNING: Test split overlaps with training questions from checkpoint: {overlap_train_test}")
-            print("Continuing anyway due to --allow-unverified flag.")
-            unverified = True
-        else:
-            print(f"ERROR: Test split overlaps with training questions from checkpoint: {overlap_train_test}", file=sys.stderr)
-            print("This indicates data leakage. Aborting.", file=sys.stderr)
-            sys.exit(1)
+        print(f"ERROR: Test split overlaps with training questions from checkpoint: {overlap_train_test}", file=sys.stderr)
+        print("This indicates data leakage. Aborting.", file=sys.stderr)
+        sys.exit(1)
     if overlap_val_test:
-        if args.allow_unverified:
-            print(f"WARNING: Test split overlaps with validation questions from checkpoint: {overlap_val_test}")
-            print("Continuing anyway due to --allow-unverified flag.")
-            unverified = True
-        else:
-            print(f"ERROR: Test split overlaps with validation questions from checkpoint: {overlap_val_test}", file=sys.stderr)
-            print("This indicates data leakage. Aborting.", file=sys.stderr)
-            sys.exit(1)
+        print(f"ERROR: Test split overlaps with validation questions from checkpoint: {overlap_val_test}", file=sys.stderr)
+        print("This indicates data leakage. Aborting.", file=sys.stderr)
+        sys.exit(1)
 
     if not args.allow_unverified and not unverified:
         print("Data leakage check passed: test split is disjoint from checkpoint train/val splits.")
     else:
-        print("Data leakage check skipped or warnings issued (--allow-unverified flag set or empty qids).")
+        print("Data leakage check passed or warnings issued (--allow-unverified flag set or empty qids marked UNVERIFIED).")
 
     # Extract encoder config from checkpoint
     enc_config = checkpoint.get("encoder_config", {})
@@ -369,25 +368,19 @@ Examples:
         overlap_train_test_baseline = baseline_train_qids & test_qids
         overlap_val_test_baseline = baseline_val_qids & test_qids
 
+        # Overlap of baseline train/val qids with test qids is data leakage and
+        # must always abort, regardless of --allow-unverified.
         if overlap_train_test_baseline:
-            if args.allow_unverified:
-                print(f"WARNING: Test split overlaps with baseline training questions: {overlap_train_test_baseline}")
-                print("Continuing anyway due to --allow-unverified flag.")
-            else:
-                print(f"ERROR: Test split overlaps with baseline training questions: {overlap_train_test_baseline}", file=sys.stderr)
-                sys.exit(1)
+            print(f"ERROR: Test split overlaps with baseline training questions: {overlap_train_test_baseline}", file=sys.stderr)
+            sys.exit(1)
         if overlap_val_test_baseline:
-            if args.allow_unverified:
-                print(f"WARNING: Test split overlaps with baseline validation questions: {overlap_val_test_baseline}")
-                print("Continuing anyway due to --allow-unverified flag.")
-            else:
-                print(f"ERROR: Test split overlaps with baseline validation questions: {overlap_val_test_baseline}", file=sys.stderr)
-                sys.exit(1)
+            print(f"ERROR: Test split overlaps with baseline validation questions: {overlap_val_test_baseline}", file=sys.stderr)
+            sys.exit(1)
 
-        if not args.allow_unverified:
+        if not args.allow_unverified and not unverified:
             print("Baseline data leakage check passed.")
         else:
-            print("Baseline data leakage check skipped (--allow-unverified flag set).")
+            print("Baseline data leakage check passed or warnings issued (--allow-unverified flag set or empty qids marked UNVERIFIED).")
         print(f"\nEvaluating baseline model on test split...")
         baseline_metrics = evaluate_on_questions(baseline_encoder, test_questions, eval_config, args.device)
 

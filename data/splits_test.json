@@ -1,0 +1,31 @@
+{
+  "train": [
+    "grief_01"
+  ],
+  "val": [],
+  "test": [
+    "exist_01",
+    "love_01",
+    "death_01",
+    "innov_01"
+  ],
+  "metadata": {
+    "train_ratio": 0.7,
+    "val_ratio": 0.15,
+    "test_ratio": 0.15,
+    "seed": 42,
+    "n_questions": 5,
+    "n_train": 1,
+    "n_val": 0,
+    "n_test": 4,
+    "patterns": [
+      "framing_first_last"
+    ],
+    "topics": [
+      "love",
+      "existence",
+      "technology",
+      "mortality"
+    ]
+  }
+}

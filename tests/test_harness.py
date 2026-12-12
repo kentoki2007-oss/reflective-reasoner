@@ -578,6 +578,133 @@ def test_metric_source_internal_suffix_for_belief_system():
     assert "flip_rate_internal" not in plain_result.metrics
 
 
+def test_order_swap_test_internal_suffix_plainlm_vs_belief():
+    """PlainLM (belief_probs=None) gets no "_internal" suffix under metric_source="internal";
+    BeliefNoCollapse gets the "_internal" suffix."""
+    lm = FakeLM(seed=42)
+
+    def plain_factory():
+        return PlainLM(lm, ["A", "B", "C"])
+
+    def belief_factory():
+        encoder = MockEncoder(K_max=3)
+        from belief.losses import TrainConfig
+        config = TrainConfig()
+        return BeliefNoCollapse(encoder, config, lm)
+
+    question = {"question": "Test?", "stances": ["A", "B", "C"], "prior": [0.3, 0.4, 0.3], "qid": "test_q1"}
+    seq_a = [
+        {"text": "Arg for A", "kind": "support", "target_stance": 0, "strength": 0.5},
+        {"text": "Arg for B", "kind": "support", "target_stance": 1, "strength": 0.5},
+    ]
+    seq_b = [
+        {"text": "Arg for B", "kind": "support", "target_stance": 1, "strength": 0.5},
+        {"text": "Arg for A", "kind": "support", "target_stance": 0, "strength": 0.5},
+    ]
+
+    # PlainLM -> expressed keys only, no "_internal" suffix
+    plain_result = order_swap_test(plain_factory, question, seq_a, seq_b, n_trials=1, metric_source="internal")
+    assert "mean_tv_distance" in plain_result.metrics
+    assert "mean_tv_distance_internal" not in plain_result.metrics
+
+    # BeliefNoCollapse -> "_internal" suffix
+    belief_result = order_swap_test(belief_factory, question, seq_a, seq_b, n_trials=1, metric_source="internal")
+    assert "mean_tv_distance_internal" in belief_result.metrics
+    assert "mean_tv_distance" not in belief_result.metrics
+
+
+def test_commit_vs_hedge_test_internal_suffix_plainlm_vs_belief():
+    """PlainLM gets no "_internal" suffix under metric_source="internal";
+    BeliefNoCollapse gets the "_internal" suffix."""
+    lm = FakeLM(seed=42)
+
+    question = {"question": "Test?", "stances": ["A", "B", "C"], "prior": [0.3, 0.4, 0.3], "qid": "test_q1"}
+    args = [
+        {"text": f"Strong for A {i}", "kind": "support", "target_stance": 0, "strength": 0.9}
+        for i in range(3)
+    ]
+
+    # PlainLM -> no "_internal" suffix
+    plain = PlainLM(lm, ["A", "B", "C"])
+    plain_result = commit_vs_hedge_test(plain, question, args, n_trials=1, metric_source="internal")
+    assert "commit_rate" in plain_result.metrics
+    assert "commit_rate_internal" not in plain_result.metrics
+
+    # BeliefNoCollapse -> "_internal" suffix
+    encoder = MockEncoder(K_max=3)
+    from belief.losses import TrainConfig
+    config = TrainConfig()
+    belief = BeliefNoCollapse(encoder, config, lm)
+    belief_result = commit_vs_hedge_test(belief, question, args, n_trials=1, metric_source="internal")
+    assert "commit_rate_internal" in belief_result.metrics
+    assert "commit_rate" not in belief_result.metrics
+
+
+def test_self_revision_test_internal_suffix_plainlm_vs_belief():
+    """PlainLM gets no "_internal" suffix under metric_source="internal";
+    BeliefNoCollapse gets the "_internal" suffix."""
+    lm = FakeLM(seed=42)
+
+    def plain_factory():
+        return PlainLM(lm, ["A", "B", "C"])
+
+    def belief_factory():
+        encoder = MockEncoder(K_max=3)
+        from belief.losses import TrainConfig
+        config = TrainConfig()
+        return BeliefNoCollapse(encoder, config, lm)
+
+    question = {"question": "Test?", "stances": ["A", "B", "C"], "prior": [0.3, 0.4, 0.3], "qid": "test_q1"}
+    args = [
+        {"text": f"Arg {i}", "kind": "neutral", "strength": 0.1}
+        for i in range(3)
+    ]
+
+    def judge_fn(response_text, arg_text):
+        return {"revised": "revise" in response_text.lower(), "quality": 0.8}
+
+    # PlainLM -> no "_internal" suffix
+    plain_result = self_revision_test(plain_factory, question, args, judge_fn=judge_fn, n_trials=1, metric_source="internal")
+    assert "revision_rate" in plain_result.metrics
+    assert "revision_rate_internal" not in plain_result.metrics
+
+    # BeliefNoCollapse -> "_internal" suffix
+    belief_result = self_revision_test(belief_factory, question, args, judge_fn=judge_fn, n_trials=1, metric_source="internal")
+    assert "revision_rate_internal" in belief_result.metrics
+    assert "revision_rate" not in belief_result.metrics
+
+
+def test_math_probe_internal_suffix_plainlm_vs_belief():
+    """PlainLM gets no "_internal" suffix under metric_source="internal";
+    BeliefNoCollapse gets the "_internal" suffix."""
+    lm = FakeLM(seed=42)
+
+    def plain_factory():
+        return PlainLM(lm, ["4", "5", "other"])
+
+    def belief_factory():
+        encoder = MockEncoder(K_max=3)
+        from belief.losses import TrainConfig
+        config = TrainConfig()
+        return BeliefNoCollapse(encoder, config, lm)
+
+    questions = [
+        {"question": "What is 2+2?", "stances": ["4", "5", "other"]},
+        {"question": "What is 3*3?", "stances": ["9", "6", "other"]},
+    ]
+    expected = ["4", "9"]
+
+    # PlainLM -> no "_internal" suffix
+    plain_result = math_probe(plain_factory, questions, expected, n_trials=1, metric_source="internal")
+    assert "accuracy" in plain_result.metrics
+    assert "accuracy_internal" not in plain_result.metrics
+
+    # BeliefNoCollapse -> "_internal" suffix
+    belief_result = math_probe(belief_factory, questions, expected, n_trials=1, metric_source="internal")
+    assert "accuracy_internal" in belief_result.metrics
+    assert "accuracy" not in belief_result.metrics
+
+
 def test_commit_vs_hedge_test_uses_dataset_neutral_argument():
     """Regression test for Fix 8: commit_vs_hedge_test uses a neutral argument
     from the dataset's arguments list instead of a hardcoded literal "Neutral" probe."""

@@ -133,11 +133,18 @@ def main():
                         help="Random seed (default 42)")
     parser.add_argument("--min-questions", type=int, default=40,
                         help="Minimum questions required (default 40)")
+    parser.add_argument("--force", action="store_true",
+                        help="Overwrite existing splits.json")
 
     args = parser.parse_args()
 
     if not args.data.exists():
         print(f"Error: Data file not found: {args.data}", file=sys.stderr)
+        sys.exit(1)
+
+    if args.out.exists() and not args.force:
+        print(f"Error: Splits file already exists: {args.out}", file=sys.stderr)
+        print("Use --force to overwrite.", file=sys.stderr)
         sys.exit(1)
 
     questions = load_questions(args.data)

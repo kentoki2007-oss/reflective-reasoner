@@ -3,11 +3,12 @@ Tests for the synthetic data validator.
 Run with: pytest tests/test_make_synthetic_data.py -v
 """
 
+import json
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from make_synthetic_data import validate_row
+from make_synthetic_data import validate_row, validate_file
 
 
 def good_row():
@@ -121,3 +122,53 @@ def test_commuting_opposed_requires_no_differ():
     # Should fail with should_differ=True
     row["order_pairs"][0]["should_differ"] = True
     assert "commuting_opposed" in errors_of(row)
+
+
+def test_human_source_is_valid():
+    """Test that 'human' is now a valid source."""
+    row = good_row()
+    row["source"] = "human"
+    assert validate_row(row).valid
+
+
+def test_stance_with_pipe_rejected():
+    """Test that stances containing '|' are rejected (reserved separator)."""
+    row = good_row()
+    row["stances"][0] = "Stance with | pipe"
+    result = validate_row(row)
+    assert not result.valid
+    assert any("'|' character" in e for e in result.errors)
+
+
+def test_multiple_stances_with_pipe_rejected():
+    """Test that multiple stances with '|' are all caught."""
+    row = good_row()
+    row["stances"] = ["A | B", "C", "D"]
+    result = validate_row(row)
+    assert not result.valid
+    # Should have error for stance 0
+    assert any("Stance 0" in e and "'|' character" in e for e in result.errors)
+
+
+def test_validate_file_catches_duplicate_qids():
+    """Test that validate_file catches duplicate qids within the file."""
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmpdir = Path(tmpdir)
+        file_path = tmpdir / "test.jsonl"
+
+        row1 = good_row()
+        row1["qid"] = "q1"
+        row2 = good_row()
+        row2["qid"] = "q1"  # Duplicate!
+
+        with open(file_path, "w") as f:
+            f.write(json.dumps(row1) + "\n")
+            f.write(json.dumps(row2) + "\n")
+
+        results = validate_file(file_path)
+
+        assert results["invalid"] >= 1
+        assert any("Duplicate qid" in e for e in results["errors"])

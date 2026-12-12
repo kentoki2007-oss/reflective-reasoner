@@ -1091,6 +1091,267 @@ def test_train_config_default_values():
     assert config.born_floor == 0.05
 
 
+# -----------------------------------------------------------------------------
+# Checkpoint fix tests
+# -----------------------------------------------------------------------------
+
+def test_fair_mode_writes_final_model_pt(tmp_path):
+    """Fair comparison mode saves final_model.pt that round-trips through load_encoder."""
+    data_path = tmp_path / "test_data.jsonl"
+    synthetic = create_synthetic_data(num_questions=3, sequences_per_question=1)
+    write_jsonl(synthetic, data_path)
+
+    encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+    train_ds = BeliefDataset(str(data_path), encoder, split="train", val_ratio=0.33, seed=42)
+    val_ds = BeliefDataset(str(data_path), encoder, split="val", val_ratio=0.33, seed=42)
+
+    train_loader = DataLoader(train_ds, batch_size=2, collate_fn=collate_fn, shuffle=False)
+    val_loader = DataLoader(val_ds, batch_size=2, collate_fn=collate_fn, shuffle=False)
+
+    config = TrainConfig(
+        device="cpu",
+        epochs=2,
+        batch_size=2,
+        lr=3e-3,
+        checkpoint_dir=str(tmp_path / "checkpoints"),
+        strength_cap=0.9,
+        fair_comparison=True,
+    )
+
+    train(encoder, train_loader, val_loader, config)
+
+    # final_model.pt should exist
+    final_model_path = Path(config.checkpoint_dir) / "final_model.pt"
+    assert final_model_path.exists(), f"final_model.pt not found at {final_model_path}"
+
+    # Should round-trip through load_encoder
+    encoder2, config2, checkpoint_dict = load_encoder(final_model_path, device="cpu")
+    assert encoder2 is not None
+    assert checkpoint_dict.get("epoch") == config.epochs - 1  # final epoch
+    assert "train_qids" in checkpoint_dict
+    assert "val_qids" in checkpoint_dict
+    assert "model_state_dict" in checkpoint_dict
+
+
+def test_epoch_minus_one_checkpoint_aborts_final_eval(tmp_path):
+    """final_eval.py aborts on epoch=-1 (random init) checkpoint even with --allow-unverified."""
+    import subprocess
+    import sys
+    import json
+
+    data_path = tmp_path / "test_data.jsonl"
+    synthetic = create_synthetic_data(num_questions=2, sequences_per_question=1)
+    write_jsonl(synthetic, data_path)
+
+    # Create an epoch=-1 checkpoint (random init sentinel)
+    encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+    config = TrainConfig(device="cpu", epochs=1, batch_size=2, lr=3e-3, strength_cap=0.9)
+    checkpoint_dir = tmp_path / "checkpoints"
+    checkpoint_dir.mkdir(parents=True, exist_ok=True)
+    checkpoint_path = checkpoint_dir / "random_init.pt"
+
+    from belief.checkpoint import save_checkpoint
+    save_checkpoint(
+        encoder=encoder,
+        optimizer=None,
+        config=config,
+        epoch=-1,
+        val_metrics={},
+        path=checkpoint_path,
+        train_qids=["train_q0", "train_q1"],
+        val_qids=["val_q0", "val_q1"],
+    )
+
+    # Splits: test = q0, q1 (exist in data); train/val = disjoint qids
+    splits_path = tmp_path / "splits.json"
+    with open(splits_path, "w") as f:
+        json.dump({"test": ["q0", "q1"], "train": ["tr0"], "val": ["v0"]}, f)
+
+    out_path = tmp_path / "out.json"
+
+    cmd = [
+        sys.executable, "scripts/final_eval.py",
+        "--model-path", str(checkpoint_path),
+        "--splits", str(splits_path),
+        "--data", str(data_path),
+        "--out", str(out_path),
+        "--device", "cpu",
+        "--batch-size", "4",
+        "--allow-unverified",
+    ]
+    project_root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(cmd, capture_output=True, text=True, cwd=str(project_root))
+    assert result.returncode != 0, \
+        f"Expected non-zero exit for epoch=-1 checkpoint, got {result.returncode}. stdout: {result.stdout}"
+    assert "epoch" in result.stderr.lower() or "random init" in result.stderr.lower(), \
+        f"Expected epoch/random init error, got: {result.stderr}"
+
+
+def test_config_device_matches_load_device(tmp_path):
+    """load_encoder sets config.device to the load device."""
+    data_path = tmp_path / "test_data.jsonl"
+    synthetic = create_synthetic_data(num_questions=2, sequences_per_question=1)
+    write_jsonl(synthetic, data_path)
+
+    encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+    train_ds = BeliefDataset(str(data_path), encoder, split="train", val_ratio=0.0, seed=42)
+    val_ds = BeliefDataset(str(data_path), encoder, split="val", val_ratio=0.0, seed=42)
+
+    train_loader = DataLoader(train_ds, batch_size=2, collate_fn=collate_fn, shuffle=False)
+    val_loader = DataLoader(val_ds, batch_size=2, collate_fn=collate_fn, shuffle=False)
+
+    config = TrainConfig(
+        device="cpu",
+        epochs=1,
+        batch_size=2,
+        lr=3e-3,
+        checkpoint_dir=str(tmp_path / "checkpoints"),
+        strength_cap=0.9,
+    )
+
+    train(encoder, train_loader, val_loader, config)
+
+    checkpoint_path = Path(config.checkpoint_dir) / "best_model.pt"
+    encoder2, config2, _ = load_encoder(checkpoint_path, device="cpu")
+    assert config2.device == "cpu"
+
+
+def test_checkpoint_metadata_data_splits_seed(tmp_path):
+    """A checkpoint saved with data_path, splits_path, seed records metadata
+    with data_sha256, splits_sha256, and seed. Still loads when they are None."""
+    from belief.checkpoint import save_checkpoint
+
+    data_path = tmp_path / "test_data.jsonl"
+    synthetic = create_synthetic_data(num_questions=2, sequences_per_question=1)
+    write_jsonl(synthetic, data_path)
+
+    splits_path = tmp_path / "splits.json"
+    with open(splits_path, "w") as f:
+        json.dump({"test": ["q0", "q1"], "train": ["tr0"], "val": ["v0"]}, f)
+
+    encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+    config = TrainConfig(
+        device="cpu", epochs=1, batch_size=2, lr=3e-3, strength_cap=0.9
+    )
+
+    # Save with data_path, splits_path, seed -> metadata should be populated
+    checkpoint_with_meta = tmp_path / "with_meta.pt"
+    save_checkpoint(
+        encoder=encoder,
+        optimizer=None,
+        config=config,
+        epoch=0,
+        val_metrics={},
+        path=checkpoint_with_meta,
+        train_qids=["tr0", "tr1"],
+        val_qids=["v0", "v1"],
+        data_path=data_path,
+        splits_path=splits_path,
+        seed=42,
+    )
+    checkpoint_dict = torch.load(checkpoint_with_meta, map_location="cpu", weights_only=False)
+    metadata = checkpoint_dict.get("metadata", {})
+    assert "data_sha256" in metadata, "metadata missing data_sha256"
+    assert "splits_sha256" in metadata, "metadata missing splits_sha256"
+    assert metadata["data_sha256"] is not None, "data_sha256 should not be None"
+    assert metadata["splits_sha256"] is not None, "splits_sha256 should not be None"
+    assert metadata["seed"] == 42, f"expected seed=42, got {metadata['seed']}"
+    # git_commit may be None if tmp_path is not a git repo
+
+    # Save without data_path, splits_path, seed -> loads fine with None values
+    checkpoint_without_meta = tmp_path / "without_meta.pt"
+    save_checkpoint(
+        encoder=encoder,
+        optimizer=None,
+        config=config,
+        epoch=0,
+        val_metrics={},
+        path=checkpoint_without_meta,
+        train_qids=["tr0", "tr1"],
+        val_qids=["v0", "v1"],
+    )
+    encoder2, config2, checkpoint_dict2 = load_encoder(checkpoint_without_meta, device="cpu")
+    assert encoder2 is not None
+    assert checkpoint_dict2["metadata"]["data_sha256"] is None
+    assert checkpoint_dict2["metadata"]["splits_sha256"] is None
+    assert checkpoint_dict2["metadata"]["seed"] is None
+
+
+def test_loaded_config_is_json_serializable(tmp_path):
+    """json.dumps(asdict(config)) works on a config loaded via load_encoder
+    because config.device is stored as a string (str(device)), not torch.device."""
+    from dataclasses import asdict
+
+    data_path = tmp_path / "test_data.jsonl"
+    synthetic = create_synthetic_data(num_questions=2, sequences_per_question=1)
+    write_jsonl(synthetic, data_path)
+
+    encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+    train_ds = BeliefDataset(str(data_path), encoder, split="train", val_ratio=0.0, seed=42)
+    val_ds = BeliefDataset(str(data_path), encoder, split="val", val_ratio=0.0, seed=42)
+
+    train_loader = DataLoader(train_ds, batch_size=2, collate_fn=collate_fn, shuffle=False)
+    val_loader = DataLoader(val_ds, batch_size=2, collate_fn=collate_fn, shuffle=False)
+
+    config = TrainConfig(
+        device="cpu",
+        epochs=1,
+        batch_size=2,
+        lr=3e-3,
+        checkpoint_dir=str(tmp_path / "checkpoints"),
+        strength_cap=0.9,
+    )
+
+    train(encoder, train_loader, val_loader, config)
+
+    checkpoint_path = Path(config.checkpoint_dir) / "best_model.pt"
+    encoder2, config2, _ = load_encoder(checkpoint_path, device="cpu")
+
+    # Should not raise TypeError (torch.device is not JSON serializable)
+    json_str = json.dumps(asdict(config2))
+    assert isinstance(json_str, str)
+    assert '"device": "cpu"' in json_str
+
+
+def test_old_checkpoint_without_metadata_loads(tmp_path):
+    """Old checkpoints without the new metadata key still load via load_encoder."""
+    data_path = tmp_path / "test_data.jsonl"
+    synthetic = create_synthetic_data(num_questions=2, sequences_per_question=1)
+    write_jsonl(synthetic, data_path)
+
+    encoder = ArgumentEncoder(embed_dim=384, K_max=5, mode="soft_projector")
+    train_ds = BeliefDataset(str(data_path), encoder, split="train", val_ratio=0.0, seed=42)
+    val_ds = BeliefDataset(str(data_path), encoder, split="val", val_ratio=0.0, seed=42)
+
+    train_loader = DataLoader(train_ds, batch_size=2, collate_fn=collate_fn, shuffle=False)
+    val_loader = DataLoader(val_ds, batch_size=2, collate_fn=collate_fn, shuffle=False)
+
+    config = TrainConfig(
+        device="cpu",
+        epochs=1,
+        batch_size=2,
+        lr=3e-3,
+        checkpoint_dir=str(tmp_path / "checkpoints"),
+        strength_cap=0.9,
+    )
+
+    train(encoder, train_loader, val_loader, config)
+
+    checkpoint_path = Path(config.checkpoint_dir) / "best_model.pt"
+
+    # Load the checkpoint and strip the metadata key to simulate an old checkpoint
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+    checkpoint.pop("metadata", None)
+    old_checkpoint_path = tmp_path / "old_checkpoint.pt"
+    torch.save(checkpoint, old_checkpoint_path)
+
+    # Old checkpoint should still load
+    encoder2, config2, checkpoint_dict = load_encoder(old_checkpoint_path, device="cpu")
+    assert encoder2 is not None
+    assert "metadata" not in checkpoint_dict
+    assert encoder2.K_max == 5
+
+
 if __name__ == "__main__":
     # Run tests manually if not using pytest
     test_dataset_loads_and_splits()

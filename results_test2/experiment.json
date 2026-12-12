@@ -1,0 +1,1665 @@
+{
+  "config": {
+    "data_path": "data/batch1.jsonl",
+    "seeds": 2,
+    "epochs": 5,
+    "cv": "split",
+    "val_ratio": 0.2,
+    "batch_size": 16,
+    "lr": 0.003,
+    "device": "cpu",
+    "strength_cap": 0.9,
+    "patience": 0,
+    "log_every": 10,
+    "verbose": false,
+    "out_dir": "results_test2",
+    "no_early_stop": true
+  },
+  "raw_results": {
+    "quantum": {
+      "final_kl_floored": {
+        "train": [
+          0.01834609918296337
+        ],
+        "val": [
+          0.04020940139889717
+        ]
+      },
+      "final_kl_raw": {
+        "train": [
+          0.018343670293688774
+        ],
+        "val": [
+          0.040200430899858475
+        ]
+      },
+      "mean_kl_floored": {
+        "train": [
+          0.03749502822756767
+        ],
+        "val": [
+          0.05692442134022713
+        ]
+      },
+      "mean_kl_raw": {
+        "train": [
+          0.03749198094010353
+        ],
+        "val": [
+          0.05691337212920189
+        ]
+      },
+      "argmax_acc": {
+        "train": [
+          0.5833333134651184
+        ],
+        "val": [
+          0.0
+        ]
+      },
+      "neutral_tv": {
+        "train": [
+          0.007260199636220932
+        ],
+        "val": [
+          0.006843842566013336
+        ]
+      },
+      "mean_vn_entropy": {
+        "train": [
+          8.830728006614663e-07
+        ],
+        "val": [
+          1.4384726227945066e-06
+        ]
+      },
+      "mean_shannon_entropy": {
+        "train": [
+          1.2364577054977417
+        ],
+        "val": [
+          1.6011883020401
+        ]
+      },
+      "mean_norm_shannon_entropy": {
+        "train": [
+          0.9953052997589111
+        ],
+        "val": [
+          0.9948742389678955
+        ]
+      },
+      "mean_purity": {
+        "train": [
+          1.0
+        ],
+        "val": [
+          1.0
+        ]
+      },
+      "mean_coherence_l1": {
+        "train": [
+          2.489060640335083
+        ],
+        "val": [
+          3.979365587234497
+        ]
+      },
+      "mean_strength": {
+        "train": [
+          0.11578433215618134
+        ],
+        "val": [
+          0.11548443138599396
+        ]
+      },
+      "mean_born": {
+        "train": [
+          0.9969986081123352
+        ],
+        "val": [
+          0.9983041286468506
+        ]
+      },
+      "order_gap": {
+        "train": [
+          0.0009247679263353348
+        ],
+        "val": [
+          0.00018342584371566772
+        ]
+      },
+      "order_leak": {
+        "train": [
+          0.00031745992600917816
+        ],
+        "val": [
+          3.0077993869781494e-05
+        ]
+      }
+    },
+    "commutative": {
+      "final_kl_floored": {
+        "train": [
+          0.026737360283732414
+        ],
+        "val": [
+          0.029317470267415047
+        ]
+      },
+      "final_kl_raw": {
+        "train": [
+          0.026741698384284973
+        ],
+        "val": [
+          0.02931082248687744
+        ]
+      },
+      "mean_kl_floored": {
+        "train": [
+          0.04202188178896904
+        ],
+        "val": [
+          0.049551211297512054
+        ]
+      },
+      "mean_kl_raw": {
+        "train": [
+          0.042023319751024246
+        ],
+        "val": [
+          0.049541886895895004
+        ]
+      },
+      "argmax_acc": {
+        "train": [
+          0.4166666567325592
+        ],
+        "val": [
+          0.0
+        ]
+      },
+      "neutral_tv": {
+        "train": [
+          0.0009223067318089306
+        ],
+        "val": [
+          0.0004756872949656099
+        ]
+      },
+      "mean_vn_entropy": {
+        "train": [
+          1.2267265319824219
+        ],
+        "val": [
+          1.58406400680542
+        ]
+      },
+      "mean_shannon_entropy": {
+        "train": [
+          1.2267265319824219
+        ],
+        "val": [
+          1.58406400680542
+        ]
+      },
+      "mean_norm_shannon_entropy": {
+        "train": [
+          0.9876775741577148
+        ],
+        "val": [
+          0.9842342734336853
+        ]
+      },
+      "mean_purity": {
+        "train": [
+          0.30050399899482727
+        ],
+        "val": [
+          0.2100529670715332
+        ]
+      },
+      "mean_coherence_l1": {
+        "train": [
+          4.967053879312289e-09
+        ],
+        "val": [
+          0.0
+        ]
+      },
+      "mean_strength": {
+        "train": [
+          0.01633073017001152
+        ],
+        "val": [
+          0.014147786423563957
+        ]
+      },
+      "mean_born": {
+        "train": [
+          0.9544040560722351
+        ],
+        "val": [
+          0.9719205498695374
+        ]
+      },
+      "order_gap": {
+        "train": [
+          3.725290298461914e-08
+        ],
+        "val": [
+          2.9802322387695312e-08
+        ]
+      },
+      "order_leak": {
+        "train": [
+          3.5390257835388184e-08
+        ],
+        "val": [
+          4.470348358154297e-08
+        ]
+      }
+    },
+    "ablation_low_strength": {
+      "final_kl_floored": {
+        "train": [
+          0.02194262482225895
+        ],
+        "val": [
+          0.044775303453207016
+        ]
+      },
+      "final_kl_raw": {
+        "train": [
+          0.021944470703601837
+        ],
+        "val": [
+          0.044779222458601
+        ]
+      },
+      "mean_kl_floored": {
+        "train": [
+          0.03972354903817177
+        ],
+        "val": [
+          0.05752449110150337
+        ]
+      },
+      "mean_kl_raw": {
+        "train": [
+          0.03972366079688072
+        ],
+        "val": [
+          0.0575205460190773
+        ]
+      },
+      "argmax_acc": {
+        "train": [
+          0.3333333432674408
+        ],
+        "val": [
+          0.0
+        ]
+      },
+      "neutral_tv": {
+        "train": [
+          0.004089008551090956
+        ],
+        "val": [
+          0.006925657391548157
+        ]
+      },
+      "mean_vn_entropy": {
+        "train": [
+          1.2195203304290771
+        ],
+        "val": [
+          1.572283387184143
+        ]
+      },
+      "mean_shannon_entropy": {
+        "train": [
+          1.2282594442367554
+        ],
+        "val": [
+          1.5797117948532104
+        ]
+      },
+      "mean_norm_shannon_entropy": {
+        "train": [
+          0.9887168407440186
+        ],
+        "val": [
+          0.9815300107002258
+        ]
+      },
+      "mean_purity": {
+        "train": [
+          0.30499720573425293
+        ],
+        "val": [
+          0.21526950597763062
+        ]
+      },
+      "mean_coherence_l1": {
+        "train": [
+          0.19781406223773956
+        ],
+        "val": [
+          0.17170362174510956
+        ]
+      },
+      "mean_strength": {
+        "train": [
+          0.02993776649236679
+        ],
+        "val": [
+          0.034287866204977036
+        ]
+      },
+      "mean_born": {
+        "train": [
+          0.9592862725257874
+        ],
+        "val": [
+          0.947801947593689
+        ]
+      },
+      "order_gap": {
+        "train": [
+          7.966533303260803e-06
+        ],
+        "val": [
+          2.276897430419922e-05
+        ]
+      },
+      "order_leak": {
+        "train": [
+          8.95373523235321e-06
+        ],
+        "val": [
+          4.909932613372803e-06
+        ]
+      }
+    },
+    "ablation_no_coherence": {
+      "final_kl_floored": {
+        "train": [
+          0.028801193460822105
+        ],
+        "val": [
+          0.02518998086452484
+        ]
+      },
+      "final_kl_raw": {
+        "train": [
+          0.028804859146475792
+        ],
+        "val": [
+          0.025182418525218964
+        ]
+      },
+      "mean_kl_floored": {
+        "train": [
+          0.042378898710012436
+        ],
+        "val": [
+          0.04757636785507202
+        ]
+      },
+      "mean_kl_raw": {
+        "train": [
+          0.04237934947013855
+        ],
+        "val": [
+          0.047566913068294525
+        ]
+      },
+      "argmax_acc": {
+        "train": [
+          0.5
+        ],
+        "val": [
+          0.0
+        ]
+      },
+      "neutral_tv": {
+        "train": [
+          0.014438382349908352
+        ],
+        "val": [
+          0.009111498482525349
+        ]
+      },
+      "mean_vn_entropy": {
+        "train": [
+          0.6856346130371094
+        ],
+        "val": [
+          1.3206839561462402
+        ]
+      },
+      "mean_shannon_entropy": {
+        "train": [
+          1.23381507396698
+        ],
+        "val": [
+          1.5791748762130737
+        ]
+      },
+      "mean_norm_shannon_entropy": {
+        "train": [
+          0.9934445023536682
+        ],
+        "val": [
+          0.981196403503418
+        ]
+      },
+      "mean_purity": {
+        "train": [
+          0.6537036299705505
+        ],
+        "val": [
+          0.3453414738178253
+        ]
+      },
+      "mean_coherence_l1": {
+        "train": [
+          1.75943124294281
+        ],
+        "val": [
+          1.603185772895813
+        ]
+      },
+      "mean_strength": {
+        "train": [
+          0.19645793735980988
+        ],
+        "val": [
+          0.13811983168125153
+        ]
+      },
+      "mean_born": {
+        "train": [
+          0.8224562406539917
+        ],
+        "val": [
+          0.8261658549308777
+        ]
+      },
+      "order_gap": {
+        "train": [
+          0.002892153337597847
+        ],
+        "val": [
+          0.0002610534429550171
+        ]
+      },
+      "order_leak": {
+        "train": [
+          0.0006260257214307785
+        ],
+        "val": [
+          0.0002681463956832886
+        ]
+      }
+    }
+  },
+  "summary": {
+    "quantum": {
+      "final_kl_floored": {
+        "train": {
+          "mean": 0.01834609918296337,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.04020940139889717,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "final_kl_raw": {
+        "train": {
+          "mean": 0.018343670293688774,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.040200430899858475,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_kl_floored": {
+        "train": {
+          "mean": 0.03749502822756767,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.05692442134022713,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_kl_raw": {
+        "train": {
+          "mean": 0.03749198094010353,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.05691337212920189,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "argmax_acc": {
+        "train": {
+          "mean": 0.5833333134651184,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.0,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "neutral_tv": {
+        "train": {
+          "mean": 0.007260199636220932,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.006843842566013336,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_vn_entropy": {
+        "train": {
+          "mean": 8.830728006614663e-07,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 1.4384726227945066e-06,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_shannon_entropy": {
+        "train": {
+          "mean": 1.2364577054977417,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 1.6011883020401,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_norm_shannon_entropy": {
+        "train": {
+          "mean": 0.9953052997589111,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.9948742389678955,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_purity": {
+        "train": {
+          "mean": 1.0,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 1.0,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_coherence_l1": {
+        "train": {
+          "mean": 2.489060640335083,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 3.979365587234497,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_strength": {
+        "train": {
+          "mean": 0.11578433215618134,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.11548443138599396,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_born": {
+        "train": {
+          "mean": 0.9969986081123352,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.9983041286468506,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "order_gap": {
+        "train": {
+          "mean": 0.0009247679263353348,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.00018342584371566772,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "order_leak": {
+        "train": {
+          "mean": 0.00031745992600917816,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 3.0077993869781494e-05,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      }
+    },
+    "commutative": {
+      "final_kl_floored": {
+        "train": {
+          "mean": 0.026737360283732414,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.029317470267415047,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "final_kl_raw": {
+        "train": {
+          "mean": 0.026741698384284973,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.02931082248687744,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_kl_floored": {
+        "train": {
+          "mean": 0.04202188178896904,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.049551211297512054,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_kl_raw": {
+        "train": {
+          "mean": 0.042023319751024246,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.049541886895895004,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "argmax_acc": {
+        "train": {
+          "mean": 0.4166666567325592,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.0,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "neutral_tv": {
+        "train": {
+          "mean": 0.0009223067318089306,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.0004756872949656099,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_vn_entropy": {
+        "train": {
+          "mean": 1.2267265319824219,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 1.58406400680542,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_shannon_entropy": {
+        "train": {
+          "mean": 1.2267265319824219,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 1.58406400680542,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_norm_shannon_entropy": {
+        "train": {
+          "mean": 0.9876775741577148,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.9842342734336853,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_purity": {
+        "train": {
+          "mean": 0.30050399899482727,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.2100529670715332,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_coherence_l1": {
+        "train": {
+          "mean": 4.967053879312289e-09,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.0,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_strength": {
+        "train": {
+          "mean": 0.01633073017001152,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.014147786423563957,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_born": {
+        "train": {
+          "mean": 0.9544040560722351,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.9719205498695374,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "order_gap": {
+        "train": {
+          "mean": 3.725290298461914e-08,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 2.9802322387695312e-08,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "order_leak": {
+        "train": {
+          "mean": 3.5390257835388184e-08,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 4.470348358154297e-08,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      }
+    },
+    "ablation_low_strength": {
+      "final_kl_floored": {
+        "train": {
+          "mean": 0.02194262482225895,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.044775303453207016,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "final_kl_raw": {
+        "train": {
+          "mean": 0.021944470703601837,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.044779222458601,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_kl_floored": {
+        "train": {
+          "mean": 0.03972354903817177,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.05752449110150337,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_kl_raw": {
+        "train": {
+          "mean": 0.03972366079688072,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.0575205460190773,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "argmax_acc": {
+        "train": {
+          "mean": 0.3333333432674408,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.0,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "neutral_tv": {
+        "train": {
+          "mean": 0.004089008551090956,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.006925657391548157,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_vn_entropy": {
+        "train": {
+          "mean": 1.2195203304290771,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 1.572283387184143,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_shannon_entropy": {
+        "train": {
+          "mean": 1.2282594442367554,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 1.5797117948532104,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_norm_shannon_entropy": {
+        "train": {
+          "mean": 0.9887168407440186,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.9815300107002258,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_purity": {
+        "train": {
+          "mean": 0.30499720573425293,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.21526950597763062,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_coherence_l1": {
+        "train": {
+          "mean": 0.19781406223773956,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.17170362174510956,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_strength": {
+        "train": {
+          "mean": 0.02993776649236679,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.034287866204977036,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_born": {
+        "train": {
+          "mean": 0.9592862725257874,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.947801947593689,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "order_gap": {
+        "train": {
+          "mean": 7.966533303260803e-06,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 2.276897430419922e-05,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "order_leak": {
+        "train": {
+          "mean": 8.95373523235321e-06,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 4.909932613372803e-06,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      }
+    },
+    "ablation_no_coherence": {
+      "final_kl_floored": {
+        "train": {
+          "mean": 0.028801193460822105,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.02518998086452484,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "final_kl_raw": {
+        "train": {
+          "mean": 0.028804859146475792,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.025182418525218964,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_kl_floored": {
+        "train": {
+          "mean": 0.042378898710012436,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.04757636785507202,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_kl_raw": {
+        "train": {
+          "mean": 0.04237934947013855,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.047566913068294525,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "argmax_acc": {
+        "train": {
+          "mean": 0.5,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.0,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "neutral_tv": {
+        "train": {
+          "mean": 0.014438382349908352,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.009111498482525349,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_vn_entropy": {
+        "train": {
+          "mean": 0.6856346130371094,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 1.3206839561462402,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_shannon_entropy": {
+        "train": {
+          "mean": 1.23381507396698,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 1.5791748762130737,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_norm_shannon_entropy": {
+        "train": {
+          "mean": 0.9934445023536682,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.981196403503418,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_purity": {
+        "train": {
+          "mean": 0.6537036299705505,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.3453414738178253,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_coherence_l1": {
+        "train": {
+          "mean": 1.75943124294281,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 1.603185772895813,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_strength": {
+        "train": {
+          "mean": 0.19645793735980988,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.13811983168125153,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_born": {
+        "train": {
+          "mean": 0.8224562406539917,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.8261658549308777,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "order_gap": {
+        "train": {
+          "mean": 0.002892153337597847,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.0002610534429550171,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "order_leak": {
+        "train": {
+          "mean": 0.0006260257214307785,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": 0.0002681463956832886,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      }
+    },
+    "do_nothing": {
+      "final_kl_floored": {
+        "train": {
+          "mean": 0.030715306055788243,
+          "std": 0.007194527266280108,
+          "ci_lower": 0.026071258674765233,
+          "ci_upper": 0.03535935343681126
+        },
+        "val": {
+          "mean": 0.030715306055788243,
+          "std": 0.007194527266280108,
+          "ci_lower": 0.026071258674765233,
+          "ci_upper": 0.03535935343681126
+        }
+      },
+      "final_kl_raw": {
+        "train": {
+          "mean": 0.030715306055788243,
+          "std": 0.007194527266280108,
+          "ci_lower": 0.026071258674765233,
+          "ci_upper": 0.03535935343681126
+        },
+        "val": {
+          "mean": 0.030715306055788243,
+          "std": 0.007194527266280108,
+          "ci_lower": 0.026071258674765233,
+          "ci_upper": 0.03535935343681126
+        }
+      },
+      "mean_kl_floored": {
+        "train": {
+          "mean": 0.030715306055788243,
+          "std": 0.007194527266280108,
+          "ci_lower": 0.026071258674765233,
+          "ci_upper": 0.03535935343681126
+        },
+        "val": {
+          "mean": 0.030715306055788243,
+          "std": 0.007194527266280108,
+          "ci_lower": 0.026071258674765233,
+          "ci_upper": 0.03535935343681126
+        }
+      },
+      "mean_kl_raw": {
+        "train": {
+          "mean": 0.030715306055788243,
+          "std": 0.007194527266280108,
+          "ci_lower": 0.026071258674765233,
+          "ci_upper": 0.03535935343681126
+        },
+        "val": {
+          "mean": 0.030715306055788243,
+          "std": 0.007194527266280108,
+          "ci_lower": 0.026071258674765233,
+          "ci_upper": 0.03535935343681126
+        }
+      },
+      "argmax_acc": {
+        "train": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "neutral_tv": {
+        "train": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_vn_entropy": {
+        "train": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_shannon_entropy": {
+        "train": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_norm_shannon_entropy": {
+        "train": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_purity": {
+        "train": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_coherence_l1": {
+        "train": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_strength": {
+        "train": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_born": {
+        "train": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "order_gap": {
+        "train": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "order_leak": {
+        "train": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      }
+    }
+  },
+  "paired_comparison": {
+    "final_kl_floored": {
+      "per_fold_diff": [
+        0.010891931131482124
+      ],
+      "mean_diff": 0.010891931131482124,
+      "std_diff": 0.0,
+      "mean": 0.010891931131482124,
+      "std": 0.0,
+      "ci_lower": NaN,
+      "ci_upper": NaN
+    },
+    "final_kl_raw": {
+      "per_fold_diff": [
+        0.010889608412981033
+      ],
+      "mean_diff": 0.010889608412981033,
+      "std_diff": 0.0,
+      "mean": 0.010889608412981033,
+      "std": 0.0,
+      "ci_lower": NaN,
+      "ci_upper": NaN
+    },
+    "argmax_acc": {
+      "per_fold_diff": [
+        0.0
+      ],
+      "mean_diff": 0.0,
+      "std_diff": 0.0,
+      "mean": 0.0,
+      "std": 0.0,
+      "ci_lower": NaN,
+      "ci_upper": NaN
+    },
+    "order_gap": {
+      "per_fold_diff": [
+        0.00018339604139328003
+      ],
+      "mean_diff": 0.00018339604139328003,
+      "std_diff": 0.0,
+      "mean": 0.00018339604139328003,
+      "std": 0.0,
+      "ci_lower": NaN,
+      "ci_upper": NaN
+    },
+    "mean_vn_entropy": {
+      "per_fold_diff": [
+        -1.5840625683327971
+      ],
+      "mean_diff": -1.5840625683327971,
+      "std_diff": 0.0,
+      "mean": -1.5840625683327971,
+      "std": 0.0,
+      "ci_lower": NaN,
+      "ci_upper": NaN
+    },
+    "mean_shannon_entropy": {
+      "per_fold_diff": [
+        0.017124295234680176
+      ],
+      "mean_diff": 0.017124295234680176,
+      "std_diff": 0.0,
+      "mean": 0.017124295234680176,
+      "std": 0.0,
+      "ci_lower": NaN,
+      "ci_upper": NaN
+    },
+    "mean_purity": {
+      "per_fold_diff": [
+        0.7899470329284668
+      ],
+      "mean_diff": 0.7899470329284668,
+      "std_diff": 0.0,
+      "mean": 0.7899470329284668,
+      "std": 0.0,
+      "ci_lower": NaN,
+      "ci_upper": NaN
+    },
+    "mean_coherence_l1": {
+      "per_fold_diff": [
+        3.979365587234497
+      ],
+      "mean_diff": 3.979365587234497,
+      "std_diff": 0.0,
+      "mean": 3.979365587234497,
+      "std": 0.0,
+      "ci_lower": NaN,
+      "ci_upper": NaN
+    }
+  },
+  "n_heldout_pairs_per_fold": [
+    0,
+    0
+  ],
+  "total_heldout_pairs": 0
+}

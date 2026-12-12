@@ -1,0 +1,62 @@
+{
+  "model_path": "runs\\test_with_splits\\best_model.pt",
+  "splits_path": "data\\splits.json",
+  "data_path": "data\\all.jsonl",
+  "checkpoint_config": {
+    "mode": "soft_projector",
+    "strength_init": 0.05,
+    "init_coherence": 0.0,
+    "embed_dim": 384,
+    "K_max": 5,
+    "use_attention": true
+  },
+  "test_metrics": {
+    "quantum": {
+      "final_kl_floored": 0.04343382641673088,
+      "final_kl_raw": 0.043447788804769516,
+      "mean_kl_floored": 0.049752138555049896,
+      "mean_kl_raw": 0.04975825175642967,
+      "argmax_acc": 0.4166666567325592,
+      "neutral_tv": 0.009207779541611671,
+      "mean_vn_entropy": 1.1934070587158203,
+      "mean_shannon_entropy": 1.2171272039413452,
+      "mean_norm_shannon_entropy": 0.980307400226593,
+      "mean_purity": 0.32115283608436584,
+      "mean_coherence_l1": 0.31423619389533997,
+      "mean_strength": 0.046697504818439484,
+      "mean_born": 0.9400229454040527,
+      "order_gap": 5.492940545082092e-06,
+      "order_leak": 3.6507844924926758e-06
+    },
+    "baseline": null,
+    "do_nothing": {
+      "final_kl_floored": 0.027826703321708515,
+      "final_kl_raw": 0.027826703321708515,
+      "mean_kl_floored": 0.027826703321708515,
+      "mean_kl_raw": 0.027826703321708515,
+      "argmax_acc": NaN,
+      "neutral_tv": NaN,
+      "mean_vn_entropy": NaN,
+      "mean_shannon_entropy": NaN,
+      "mean_norm_shannon_entropy": NaN,
+      "mean_purity": NaN,
+      "mean_coherence_l1": NaN,
+      "mean_strength": NaN,
+      "mean_born": NaN,
+      "order_gap": NaN,
+      "order_leak": NaN
+    }
+  },
+  "n_test_questions": 4,
+  "test_qids": [
+    "love_01",
+    "innov_01",
+    "exist_01",
+    "death_01"
+  ],
+  "data_leakage_check": {
+    "train_test_overlap": [],
+    "val_test_overlap": [],
+    "passed": true
+  }
+}

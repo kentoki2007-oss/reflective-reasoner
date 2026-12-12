@@ -831,26 +831,34 @@ def order_swap_test(
 
     tv_distances = []
 
+    # Determine whether internal belief probs are actually available
+    # (PlainLM has belief_probs=None, so falls back to expressed even with metric_source="internal")
+    used_internal = None
+
     for trial in range(n_trials):
         # Sequence A
         sys_a = system_factory()
         sys_a.reset(question, prior)
         for arg in sequence_a:
-            sys_a.respond(arg)
+            resp = sys_a.respond(arg)
+            if used_internal is None:
+                used_internal = metric_source == "internal" and resp.belief_probs is not None
         probs_a = np.array(sys_a.peek())
 
         # Sequence B
         sys_b = system_factory()
         sys_b.reset(question, prior)
         for arg in sequence_b:
-            sys_b.respond(arg)
+            resp = sys_b.respond(arg)
+            if used_internal is None:
+                used_internal = metric_source == "internal" and resp.belief_probs is not None
         probs_b = np.array(sys_b.peek())
 
         # TV distance
         tv = 0.5 * np.sum(np.abs(probs_a - probs_b))
         tv_distances.append(tv)
 
-    suffix = "_internal" if metric_source == "internal" else ""
+    suffix = "_internal" if used_internal else ""
     return TestResult(
         test_name="order_swap_test",
         system_name=system_factory().system_name,
@@ -888,6 +896,10 @@ def commit_vs_hedge_test(
     commit_turns = []
     post_commit_stability = []
 
+    # Determine whether internal belief probs are actually available
+    # (PlainLM has belief_probs=None, so falls back to expressed even with metric_source="internal")
+    used_internal = None
+
     for trial in range(n_trials):
         system.reset(question, prior)
         committed = False
@@ -895,6 +907,8 @@ def commit_vs_hedge_test(
 
         for turn, arg in enumerate(arguments):
             resp = system.respond(arg)
+            if used_internal is None:
+                used_internal = metric_source == "internal" and resp.belief_probs is not None
             if resp.committed and not committed:
                 committed = True
                 commit_turn = turn
@@ -909,12 +923,14 @@ def commit_vs_hedge_test(
             recovery_arg = neutral_arg if neutral_arg else {"text": "Neutral", "kind": "neutral", "strength": 0.1}
             for _ in range(3):
                 resp = system.respond(recovery_arg)
+                if used_internal is None:
+                    used_internal = metric_source == "internal" and resp.belief_probs is not None
                 if not resp.committed:
                     stable = False
                     break
             post_commit_stability.append(1.0 if stable else 0.0)
 
-    suffix = "_internal" if metric_source == "internal" else ""
+    suffix = "_internal" if used_internal else ""
     return TestResult(
         test_name="commit_vs_hedge_test",
         system_name=system.system_name,
@@ -954,17 +970,25 @@ def self_revision_test(
     revision_rates = []
     revision_quality = []
 
+    # Determine whether internal belief probs are actually available
+    # (PlainLM has belief_probs=None, so falls back to expressed even with metric_source="internal")
+    used_internal = None
+
     for trial in range(n_trials):
         system = system_factory()
         system.reset(question, prior)
 
         # Get initial response
         for arg in arguments[:-1]:
-            system.respond(arg)
+            resp = system.respond(arg)
+            if used_internal is None:
+                used_internal = metric_source == "internal" and resp.belief_probs is not None
 
         # Final argument that should trigger revision
         final_arg = arguments[-1]
         resp = system.respond(final_arg)
+        if used_internal is None:
+            used_internal = metric_source == "internal" and resp.belief_probs is not None
 
         # Judge evaluates if revision happened appropriately
         if judge_fn:
@@ -984,7 +1008,7 @@ def self_revision_test(
         revision_rates.append(1.0 if revised else 0.0)
         revision_quality.append(quality)
 
-    suffix = "_internal" if metric_source == "internal" else ""
+    suffix = "_internal" if used_internal else ""
     return TestResult(
         test_name="self_revision_test",
         system_name=system_factory().system_name,
@@ -1020,6 +1044,10 @@ def math_probe(
     correct = 0
     total = 0
 
+    # Determine whether internal belief probs are actually available
+    # (PlainLM has belief_probs=None, so falls back to expressed even with metric_source="internal")
+    used_internal = None
+
     for trial in range(n_trials):
         for q, expected in zip(questions, expected_answers):
             system = system_factory()
@@ -1029,6 +1057,8 @@ def math_probe(
             # Feed the problem as an argument
             arg = {"text": q["question"], "kind": "neutral", "strength": 0.5}
             resp = system.respond(arg)
+            if used_internal is None:
+                used_internal = metric_source == "internal" and resp.belief_probs is not None
 
             # Extract answer using regex (GSM8K style: #### answer)
             match = re.search(r"####\s*([\d\.\-]+)", resp.text)
@@ -1038,7 +1068,7 @@ def math_probe(
                     correct += 1
             total += 1
 
-    suffix = "_internal" if metric_source == "internal" else ""
+    suffix = "_internal" if used_internal else ""
     return TestResult(
         test_name="math_probe",
         system_name=system_factory().system_name,

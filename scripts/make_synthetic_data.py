@@ -55,7 +55,7 @@ PATTERNS = {
 }
 
 VALID_PATTERNS = set(PATTERNS.keys())
-VALID_SOURCES = {"hand", "llm"}
+VALID_SOURCES = {"hand", "llm", "human"}
 
 SCHEMA_DESCRIPTION = """
 JSONL Schema (one question per line):
@@ -274,6 +274,11 @@ def validate_row(row: dict[str, Any]) -> ValidationResult:
     K = len(stances)
     if not (3 <= K <= 5):
         errors.append(f"K={K} stances, must be 3-5")
+
+    # Check for separator character in stances (used for human rating forms)
+    for i, stance in enumerate(stances):
+        if "|" in stance:
+            errors.append(f"Stance {i} contains '|' character, which is reserved as a separator: {stance!r}")
 
     # Prior
     prior = row["prior"]

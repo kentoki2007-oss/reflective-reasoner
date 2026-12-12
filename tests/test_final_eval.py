@@ -71,7 +71,7 @@ def _make_splits(path: Path, test_qids: list[str], train_qids: list[str], val_qi
         }, f)
 
 
-def _run_final_eval(model_path, splits_path, data_path, out_path, allow_unverified=False, force=False):
+def _run_final_eval(model_path, splits_path, data_path, out_path, allow_unverified=False, force=False, baseline_model_path=None):
     """Run final_eval.py as a subprocess and return (returncode, stdout, stderr)."""
     cmd = [
         sys.executable, "scripts/final_eval.py",
@@ -86,6 +86,8 @@ def _run_final_eval(model_path, splits_path, data_path, out_path, allow_unverifi
         cmd.append("--allow-unverified")
     if force:
         cmd.append("--force")
+    if baseline_model_path is not None:
+        cmd.extend(["--baseline-model-path", str(baseline_model_path)])
     result = subprocess.run(cmd, capture_output=True, text=True, cwd=Path(__file__).resolve().parents[1])
     return result.returncode, result.stdout, result.stderr
 
@@ -194,3 +196,89 @@ def test_final_eval_normal_checkpoint_passes():
             results = json.load(f)
         assert results.get("unverified") is False, \
             f"Expected unverified=False for normal checkpoint, got: {results.get('unverified')}"
+
+
+def test_final_eval_aborts_on_train_test_overlap_even_with_allow_unverified():
+    """Overlap of checkpoint train_qids with test_qids is data leakage and must
+    always abort, even with --allow-unverified (which only covers empty qids)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        model_path = tmp / "model.pt"
+        data_path = tmp / "data.jsonl"
+        splits_path = tmp / "splits.json"
+        out_path = tmp / "out.json"
+
+        # Checkpoint train_qids overlap test qids -> data leakage
+        _make_checkpoint(model_path, train_qids=["t1", "tr2"], val_qids=["v1", "v2"])
+        _make_data(data_path, ["t1", "t2"])
+        _make_splits(splits_path, test_qids=["t1", "t2"], train_qids=["tr1", "tr2"], val_qids=["v1", "v2"])
+
+        # Even with --allow-unverified: should abort (overlap is data leakage)
+        rc, stdout, stderr = _run_final_eval(
+            model_path, splits_path, data_path, out_path,
+            allow_unverified=True, force=True,
+        )
+        assert rc != 0, f"Expected non-zero exit code for overlap, got {rc}"
+        assert "overlap" in stderr.lower() or "data leakage" in stderr.lower(), \
+            f"Expected overlap/data leakage error, got: {stderr}"
+
+        # Output should NOT exist
+        assert not out_path.exists(), "Output file should not be created when aborting on overlap"
+
+
+def test_final_eval_aborts_on_val_test_overlap_even_with_allow_unverified():
+    """Overlap of checkpoint val_qids with test_qids is data leakage and must
+    always abort, even with --allow-unverified."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        model_path = tmp / "model.pt"
+        data_path = tmp / "data.jsonl"
+        splits_path = tmp / "splits.json"
+        out_path = tmp / "out.json"
+
+        # Checkpoint val_qids overlap test qids -> data leakage
+        _make_checkpoint(model_path, train_qids=["tr1", "tr2"], val_qids=["t1", "v2"])
+        _make_data(data_path, ["t1", "t2"])
+        _make_splits(splits_path, test_qids=["t1", "t2"], train_qids=["tr1", "tr2"], val_qids=["v1", "v2"])
+
+        # Even with --allow-unverified: should abort
+        rc, stdout, stderr = _run_final_eval(
+            model_path, splits_path, data_path, out_path,
+            allow_unverified=True, force=True,
+        )
+        assert rc != 0, f"Expected non-zero exit code for overlap, got {rc}"
+        assert "overlap" in stderr.lower() or "data leakage" in stderr.lower(), \
+            f"Expected overlap/data leakage error, got: {stderr}"
+
+        assert not out_path.exists(), "Output file should not be created when aborting on overlap"
+
+
+def test_final_eval_aborts_on_baseline_overlap_even_with_allow_unverified():
+    """Baseline checkpoint train/val qids overlapping test qids must always abort,
+    even with --allow-unverified."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        model_path = tmp / "model.pt"
+        baseline_model_path = tmp / "baseline.pt"
+        data_path = tmp / "data.jsonl"
+        splits_path = tmp / "splits.json"
+        out_path = tmp / "out.json"
+
+        # Main checkpoint: non-overlapping, valid
+        _make_checkpoint(model_path, train_qids=["tr1", "tr2"], val_qids=["v1", "v2"])
+        # Baseline checkpoint: train_qids overlap test qids -> data leakage
+        _make_checkpoint(baseline_model_path, train_qids=["t1", "btr2"], val_qids=["bv1", "bv2"])
+        _make_data(data_path, ["t1", "t2"])
+        _make_splits(splits_path, test_qids=["t1", "t2"], train_qids=["tr1", "tr2"], val_qids=["v1", "v2"])
+
+        # Even with --allow-unverified: should abort on baseline overlap
+        rc, stdout, stderr = _run_final_eval(
+            model_path, splits_path, data_path, out_path,
+            allow_unverified=True, force=True,
+            baseline_model_path=baseline_model_path,
+        )
+        assert rc != 0, f"Expected non-zero exit code for baseline overlap, got {rc}"
+        assert "overlap" in stderr.lower() or "data leakage" in stderr.lower(), \
+            f"Expected overlap/data leakage error, got: {stderr}"
+
+        assert not out_path.exists(), "Output file should not be created when aborting on baseline overlap"

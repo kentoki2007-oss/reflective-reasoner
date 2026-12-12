@@ -1240,6 +1240,9 @@ def train(
     train_pair_loader: DataLoader | None = None,
     train_qids: list[str] | None = None,
     val_qids: list[str] | None = None,
+    data_path: str | Path | None = None,
+    splits_path: str | Path | None = None,
+    seed: int | None = None,
 ) -> dict[str, Any]:
     """
     Main training loop.
@@ -1253,6 +1256,9 @@ def train(
         train_pair_loader: Optional training DataLoader for order pairs.
         train_qids: List of training question IDs (for checkpoint metadata).
         val_qids: List of validation question IDs (for checkpoint metadata).
+        data_path: Path to data JSONL (for checkpoint provenance metadata).
+        splits_path: Path to splits.json (for checkpoint provenance metadata).
+        seed: Random seed (for checkpoint provenance metadata).
 
     Returns:
         Dict with training history and best metrics.
@@ -1313,18 +1319,6 @@ def train(
     # Save initial model (epoch 0) to handle case where no epoch improves
     # Skip in fair_comparison mode
     if not config.fair_comparison:
-        # Build encoder config for checkpoint
-        enc_config = {
-            "embed_dim": encoder.embed_dim,
-            "K_max": encoder.K_max,
-            "hidden": encoder.hidden,
-            "mode": getattr(encoder, "mode", "soft_projector"),
-            "complex_dtype": str(getattr(encoder, "complex_dtype", torch.complex64)),
-            "dropout": encoder.dropout,
-            "strength_init": getattr(encoder, "strength_init", 0.05),
-            "use_attention": getattr(encoder, "use_attention", False),
-            "num_attention_heads": getattr(encoder, "num_attention_heads", 4),
-        }
         save_checkpoint(
             encoder=encoder,
             optimizer=optimizer,
@@ -1334,6 +1328,9 @@ def train(
             path=checkpoint_dir / "best_model.pt",
             train_qids=train_qids or [],
             val_qids=val_qids or [],
+            data_path=data_path,
+            splits_path=splits_path,
+            seed=seed,
         )
 
     # Set up pair training iterator
@@ -1543,6 +1540,9 @@ def train(
                     path=checkpoint_dir / "best_model.pt",
                     train_qids=train_qids or [],
                     val_qids=val_qids or [],
+                    data_path=data_path,
+                    splits_path=splits_path,
+                    seed=seed,
                 )
                 print(f"  -> Saved best model (composite_loss={composite_loss:.4f}, val_final_kl={val_loss:.4f}, order_gap={order_gap:.4f}, order_leak={order_leak:.4f})")
             else:
@@ -1573,9 +1573,28 @@ def train(
             "final_metrics": evaluate(encoder, val_loader, config, val_pair_loader),
         }
     else:
+        # Fair comparison: save final-epoch model, then return final epoch metrics
+        # (no best model reloading, no early stopping)
+        final_epoch = config.epochs - 1
+        final_model_path = checkpoint_dir / "final_model.pt"
+        final_metrics = history[-1] if history else {}
+        save_checkpoint(
+            encoder=encoder,
+            optimizer=optimizer,
+            config=config,
+            epoch=final_epoch,
+            val_metrics=final_metrics,
+            path=final_model_path,
+            train_qids=train_qids or [],
+            val_qids=val_qids or [],
+            data_path=data_path,
+            splits_path=splits_path,
+            seed=seed,
+        )
+        print(f"  -> Saved final model to {final_model_path}")
+
         # Fair comparison: return final epoch metrics from history (no best model reloading)
         # The encoder is already at the final epoch state
-        final_metrics = history[-1] if history else {}
         return {
             "history": history,
             "best_val_loss": best_val_loss,
@@ -1884,7 +1903,7 @@ def main():
         val_pair_loader = None
 
     # Train
-    results = train(encoder, train_loader, val_loader, config, val_pair_loader, pair_loader, train_qids, val_qids)
+    results = train(encoder, train_loader, val_loader, config, val_pair_loader, pair_loader, train_qids, val_qids, args.data, args.splits, args.seed)
 
     # Baseline comparison
     if config.run_baseline:

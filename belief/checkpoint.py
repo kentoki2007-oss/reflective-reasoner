@@ -7,7 +7,9 @@ ArgumentEncoder models with full configuration.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import subprocess
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
@@ -21,6 +23,28 @@ if TYPE_CHECKING:
     from belief.train import CommutativeEncoder
 
 
+def _sha256_file(path: str | Path) -> str | None:
+    """Compute SHA-256 of a file, returning None if the file cannot be read."""
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def _git_commit_hash() -> str | None:
+    """Return the current git commit hash, or None if unavailable."""
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], stderr=subprocess.DEVNULL
+        ).decode().strip()
+    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
+        return None
+
+
 def save_checkpoint(
     encoder: ArgumentEncoder | CommutativeEncoder,
     optimizer: torch.optim.Optimizer | None,
@@ -30,6 +54,9 @@ def save_checkpoint(
     path: str | Path,
     train_qids: list[str] | None = None,
     val_qids: list[str] | None = None,
+    data_path: str | Path | None = None,
+    splits_path: str | Path | None = None,
+    seed: int | None = None,
 ) -> None:
     """
     Save a training checkpoint.
@@ -43,6 +70,9 @@ def save_checkpoint(
         path: Path to save the checkpoint.
         train_qids: List of training question IDs (for data leakage prevention).
         val_qids: List of validation question IDs (for data leakage prevention).
+        data_path: Optional path to data JSONL for provenance metadata (data_sha256).
+        splits_path: Optional path to splits.json for provenance metadata (splits_sha256).
+        seed: Optional random seed for provenance metadata.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -70,6 +100,19 @@ def save_checkpoint(
         "train_qids": train_qids or [],
         "val_qids": val_qids or [],
     }
+
+    # Optional metadata (best-effort; missing values are None)
+    metadata: dict[str, Any] = {
+        "git_commit": _git_commit_hash(),
+        "seed": seed,
+        "data_sha256": None,
+        "splits_sha256": None,
+    }
+    if data_path is not None:
+        metadata["data_sha256"] = _sha256_file(data_path)
+    if splits_path is not None:
+        metadata["splits_sha256"] = _sha256_file(splits_path)
+    checkpoint["metadata"] = metadata
 
     if optimizer is not None:
         checkpoint["optimizer_state_dict"] = optimizer.state_dict()
@@ -133,6 +176,8 @@ def load_encoder(
     # Reconstruct TrainConfig
     config_dict = checkpoint.get("config", {})
     config = TrainConfig(**config_dict)
+    # Ensure the config device matches the load device (as a string for JSON serializability)
+    config.device = str(device)
 
     return encoder, config, checkpoint
 

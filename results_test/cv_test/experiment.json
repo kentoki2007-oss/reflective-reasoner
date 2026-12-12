@@ -1,0 +1,1665 @@
+{
+  "config": {
+    "data_path": "data/all.jsonl",
+    "splits_path": "data/splits.json",
+    "seeds": 3,
+    "epochs": 1,
+    "cv": "loo",
+    "val_ratio": 0.2,
+    "batch_size": 16,
+    "lr": 0.003,
+    "device": "cpu",
+    "strength_cap": 0.9,
+    "patience": 0,
+    "log_every": 10,
+    "verbose": false,
+    "out_dir": "results_test/cv_test",
+    "no_early_stop": true
+  },
+  "raw_results": {
+    "quantum": {
+      "final_kl_floored": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "final_kl_raw": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_kl_floored": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_kl_raw": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "argmax_acc": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "neutral_tv": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_vn_entropy": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_shannon_entropy": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_norm_shannon_entropy": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_purity": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_coherence_l1": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_strength": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_born": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "order_gap": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "order_leak": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      }
+    },
+    "commutative": {
+      "final_kl_floored": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "final_kl_raw": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_kl_floored": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_kl_raw": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "argmax_acc": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "neutral_tv": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_vn_entropy": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_shannon_entropy": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_norm_shannon_entropy": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_purity": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_coherence_l1": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_strength": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_born": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "order_gap": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "order_leak": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      }
+    },
+    "ablation_low_strength": {
+      "final_kl_floored": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "final_kl_raw": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_kl_floored": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_kl_raw": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "argmax_acc": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "neutral_tv": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_vn_entropy": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_shannon_entropy": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_norm_shannon_entropy": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_purity": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_coherence_l1": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_strength": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_born": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "order_gap": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "order_leak": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      }
+    },
+    "ablation_no_coherence": {
+      "final_kl_floored": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "final_kl_raw": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_kl_floored": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_kl_raw": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "argmax_acc": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "neutral_tv": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_vn_entropy": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_shannon_entropy": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_norm_shannon_entropy": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_purity": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_coherence_l1": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_strength": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "mean_born": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "order_gap": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      },
+      "order_leak": {
+        "train": [
+          NaN
+        ],
+        "val": [
+          NaN
+        ]
+      }
+    }
+  },
+  "summary": {
+    "quantum": {
+      "final_kl_floored": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "final_kl_raw": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_kl_floored": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_kl_raw": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "argmax_acc": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "neutral_tv": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_vn_entropy": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_shannon_entropy": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_norm_shannon_entropy": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_purity": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_coherence_l1": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_strength": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_born": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "order_gap": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "order_leak": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      }
+    },
+    "commutative": {
+      "final_kl_floored": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "final_kl_raw": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_kl_floored": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_kl_raw": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "argmax_acc": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "neutral_tv": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_vn_entropy": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_shannon_entropy": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_norm_shannon_entropy": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_purity": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_coherence_l1": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_strength": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_born": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "order_gap": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "order_leak": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      }
+    },
+    "ablation_low_strength": {
+      "final_kl_floored": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "final_kl_raw": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_kl_floored": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_kl_raw": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "argmax_acc": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "neutral_tv": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_vn_entropy": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_shannon_entropy": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_norm_shannon_entropy": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_purity": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_coherence_l1": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_strength": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_born": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "order_gap": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "order_leak": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      }
+    },
+    "ablation_no_coherence": {
+      "final_kl_floored": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "final_kl_raw": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_kl_floored": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_kl_raw": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "argmax_acc": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "neutral_tv": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_vn_entropy": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_shannon_entropy": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_norm_shannon_entropy": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_purity": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_coherence_l1": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_strength": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_born": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "order_gap": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "order_leak": {
+        "train": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": 0.0,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      }
+    },
+    "do_nothing": {
+      "final_kl_floored": {
+        "train": {
+          "mean": 0.030715306055788243,
+          "std": 0.008043726016689026,
+          "ci_lower": 0.02607125867476524,
+          "ci_upper": 0.04000340081783425
+        },
+        "val": {
+          "mean": 0.030715306055788243,
+          "std": 0.008043726016689026,
+          "ci_lower": 0.02607125867476524,
+          "ci_upper": 0.04000340081783425
+        }
+      },
+      "final_kl_raw": {
+        "train": {
+          "mean": 0.030715306055788243,
+          "std": 0.008043726016689026,
+          "ci_lower": 0.02607125867476524,
+          "ci_upper": 0.04000340081783425
+        },
+        "val": {
+          "mean": 0.030715306055788243,
+          "std": 0.008043726016689026,
+          "ci_lower": 0.02607125867476524,
+          "ci_upper": 0.04000340081783425
+        }
+      },
+      "mean_kl_floored": {
+        "train": {
+          "mean": 0.030715306055788243,
+          "std": 0.008043726016689026,
+          "ci_lower": 0.02607125867476524,
+          "ci_upper": 0.04000340081783425
+        },
+        "val": {
+          "mean": 0.030715306055788243,
+          "std": 0.008043726016689026,
+          "ci_lower": 0.02607125867476524,
+          "ci_upper": 0.04000340081783425
+        }
+      },
+      "mean_kl_raw": {
+        "train": {
+          "mean": 0.030715306055788243,
+          "std": 0.008043726016689026,
+          "ci_lower": 0.02607125867476524,
+          "ci_upper": 0.04000340081783425
+        },
+        "val": {
+          "mean": 0.030715306055788243,
+          "std": 0.008043726016689026,
+          "ci_lower": 0.02607125867476524,
+          "ci_upper": 0.04000340081783425
+        }
+      },
+      "argmax_acc": {
+        "train": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "neutral_tv": {
+        "train": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_vn_entropy": {
+        "train": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_shannon_entropy": {
+        "train": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_norm_shannon_entropy": {
+        "train": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_purity": {
+        "train": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_coherence_l1": {
+        "train": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_strength": {
+        "train": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "mean_born": {
+        "train": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "order_gap": {
+        "train": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      },
+      "order_leak": {
+        "train": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        },
+        "val": {
+          "mean": NaN,
+          "std": NaN,
+          "ci_lower": NaN,
+          "ci_upper": NaN
+        }
+      }
+    }
+  },
+  "paired_comparison": {
+    "final_kl_floored": {
+      "per_fold_diff": [
+        NaN
+      ],
+      "mean_diff": NaN,
+      "std_diff": 0.0,
+      "mean": NaN,
+      "std": 0.0,
+      "ci_lower": NaN,
+      "ci_upper": NaN
+    },
+    "final_kl_raw": {
+      "per_fold_diff": [
+        NaN
+      ],
+      "mean_diff": NaN,
+      "std_diff": 0.0,
+      "mean": NaN,
+      "std": 0.0,
+      "ci_lower": NaN,
+      "ci_upper": NaN
+    },
+    "argmax_acc": {
+      "per_fold_diff": [
+        NaN
+      ],
+      "mean_diff": NaN,
+      "std_diff": 0.0,
+      "mean": NaN,
+      "std": 0.0,
+      "ci_lower": NaN,
+      "ci_upper": NaN
+    },
+    "order_gap": {
+      "per_fold_diff": [
+        NaN
+      ],
+      "mean_diff": NaN,
+      "std_diff": 0.0,
+      "mean": NaN,
+      "std": 0.0,
+      "ci_lower": NaN,
+      "ci_upper": NaN
+    },
+    "mean_vn_entropy": {
+      "per_fold_diff": [
+        NaN
+      ],
+      "mean_diff": NaN,
+      "std_diff": 0.0,
+      "mean": NaN,
+      "std": 0.0,
+      "ci_lower": NaN,
+      "ci_upper": NaN
+    },
+    "mean_shannon_entropy": {
+      "per_fold_diff": [
+        NaN
+      ],
+      "mean_diff": NaN,
+      "std_diff": 0.0,
+      "mean": NaN,
+      "std": 0.0,
+      "ci_lower": NaN,
+      "ci_upper": NaN
+    },
+    "mean_purity": {
+      "per_fold_diff": [
+        NaN
+      ],
+      "mean_diff": NaN,
+      "std_diff": 0.0,
+      "mean": NaN,
+      "std": 0.0,
+      "ci_lower": NaN,
+      "ci_upper": NaN
+    },
+    "mean_coherence_l1": {
+      "per_fold_diff": [
+        NaN
+      ],
+      "mean_diff": NaN,
+      "std_diff": 0.0,
+      "mean": NaN,
+      "std": 0.0,
+      "ci_lower": NaN,
+      "ci_upper": NaN
+    }
+  },
+  "n_heldout_pairs_per_fold": [
+    0
+  ],
+  "total_heldout_pairs": 0
+}

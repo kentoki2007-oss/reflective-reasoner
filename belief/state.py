@@ -425,6 +425,23 @@ class BeliefState:
 
         return self
 
+    def record_update(self, label: str, probs_before: list[float], probs_after: list[float], born_prob: float, entropy_after: float) -> BeliefState:
+        """
+        Record an update in history without applying a measurement.
+
+        Useful when the measurement is applied externally (e.g., on padded K_max x K_max state)
+        and we just want to track the K x K submatrix in history.
+        """
+        self.history.append({
+            "label": label,
+            "probs_before": probs_before,
+            "probs_after": probs_after,
+            "entropy_after": entropy_after,
+            "born_prob": born_prob,
+            "type": "update",
+        })
+        return self
+
     def to_dict(self) -> dict[str, Any]:
         """
         Serialize to a JSON-safe dictionary.

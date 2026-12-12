@@ -108,9 +108,25 @@ class TransformersLM(LocalLM):
         """
         self.model_name = model_name
         self.device = torch.device(device if device != "auto" else ("cuda" if torch.cuda.is_available() else "cpu"))
-        self.dtype = dtype
 
-        logger.info(f"Loading {model_name} on {self.device} with dtype {dtype}")
+        # Default dtype: bfloat16 on CUDA (fallback to float16), float32 on CPU
+        if self.device.type == "cuda":
+            try:
+                # Check if bfloat16 is supported
+                if torch.cuda.is_bf16_supported():
+                    self.dtype = torch.bfloat16
+                else:
+                    self.dtype = torch.float16
+            except Exception:
+                self.dtype = torch.float16
+        else:
+            self.dtype = torch.float32
+
+        # Override if explicitly provided
+        if dtype != torch.float32:
+            self.dtype = dtype
+
+        logger.info(f"Loading {model_name} on {self.device} with dtype {self.dtype}")
 
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
@@ -124,9 +140,12 @@ class TransformersLM(LocalLM):
             self.tokenizer.pad_token = self.tokenizer.eos_token
 
         # Load model
+        # device_map must be a string or dict, not a torch.device
+        device_map = self.device.type if self.device.type == "cuda" else {"": "cpu"}
+
         kwargs = {
-            "torch_dtype": dtype,
-            "device_map": self.device if self.device.type == "cuda" else None,
+            "torch_dtype": self.dtype,
+            "device_map": device_map,
             "low_cpu_mem_usage": True,
             "trust_remote_code": trust_remote_code,
         }
@@ -136,7 +155,7 @@ class TransformersLM(LocalLM):
                 from transformers import BitsAndBytesConfig
                 kwargs["quantization_config"] = BitsAndBytesConfig(
                     load_in_4bit=True,
-                    bnb_4bit_compute_dtype=dtype,
+                    bnb_4bit_compute_dtype=self.dtype,
                     bnb_4bit_use_double_quant=True,
                     bnb_4bit_quant_type="nf4",
                 )
@@ -155,7 +174,7 @@ class TransformersLM(LocalLM):
 
         self.model = AutoModelForCausalLM.from_pretrained(model_name, **kwargs)
 
-        if self.device.type == "cpu" and "device_map" not in kwargs:
+        if self.device.type == "cpu" and device_map == "cpu":
             self.model = self.model.to(self.device)
 
         self.model.eval()
@@ -187,6 +206,14 @@ class TransformersLM(LocalLM):
             parts.append("Assistant:")
             return "\n\n".join(parts)
 
+    def _apply_stop_strings(self, text: str, config: GenerationConfig) -> str:
+        """Apply stop strings to generated text."""
+        for stop in config.stop_strings:
+            if stop in text:
+                text = text.split(stop)[0]
+                break
+        return text.strip()
+
     def _generate_text(self, prompt: str, config: Optional[GenerationConfig] = None) -> str:
         """Core generation logic used by both generate() and chat()."""
         if config is None:
@@ -213,13 +240,8 @@ class TransformersLM(LocalLM):
         new_tokens = outputs[0][inputs["input_ids"].shape[1]:]
         response = self.tokenizer.decode(new_tokens, skip_special_tokens=True)
 
-        # Stop at stop strings
-        for stop in config.stop_strings:
-            if stop in response:
-                response = response.split(stop)[0]
-                break
-
-        return response.strip()
+        # Apply stop strings
+        return self._apply_stop_strings(response, config)
 
     def generate(self, prompt: str, config: Optional[GenerationConfig] = None) -> str:
         """Generate text from a prompt string."""
@@ -244,6 +266,7 @@ class TransformersLM(LocalLM):
 
         This computes P(label | text) by feeding the text + label and extracting
         the log-prob of the label tokens using shifted logits and joint tokenization.
+        Returns SUMMED log-prob over all label tokens (not averaged).
         """
         logprobs = []
 
@@ -252,8 +275,8 @@ class TransformersLM(LocalLM):
         context_len = len(context_tokens)
 
         for label in stance_labels:
-            # Joint tokenization of context + label
-            label_text = f" {label}"  # Add space for natural continuation
+            # Joint tokenization of context + label (with leading space for natural continuation)
+            label_text = f" {label}"
             full_text = text + label_text
             full_tokens = self.tokenizer(full_text, add_special_tokens=False).input_ids
 
@@ -281,12 +304,12 @@ class TransformersLM(LocalLM):
                     valid = False
                     break
                 logprob = torch.log_softmax(logits[pos], dim=-1)[tok_id].item()
-                label_logprob += logprob
+                label_logprob += logprob  # SUM logprobs (not average)
 
             if not valid:
                 logprobs.append(-10.0)
             else:
-                logprobs.append(label_logprob / max(1, len(label_token_ids)))  # Average per token
+                logprobs.append(label_logprob)  # Return SUMMED logprob
 
         return logprobs
 
@@ -330,6 +353,14 @@ class LlamaCppLM(LocalLM):
         )
         logger.info("llama.cpp model loaded successfully")
 
+    def _apply_stop_strings(self, text: str, config: GenerationConfig) -> str:
+        """Apply stop strings to generated text."""
+        for stop in config.stop_strings:
+            if stop in text:
+                text = text.split(stop)[0]
+                break
+        return text.strip()
+
     def _generate_text(self, prompt: str, config: Optional[GenerationConfig] = None) -> str:
         """Core generation logic."""
         if config is None:
@@ -347,11 +378,7 @@ class LlamaCppLM(LocalLM):
         )
 
         text = output["choices"][0]["text"]
-        for stop in config.stop_strings:
-            if stop in text:
-                text = text.split(stop)[0]
-                break
-        return text.strip()
+        return self._apply_stop_strings(text, config)
 
     def generate(self, prompt: str, config: Optional[GenerationConfig] = None) -> str:
         """Generate text from a prompt."""
@@ -359,18 +386,20 @@ class LlamaCppLM(LocalLM):
 
     def chat(self, messages: list[dict[str, str]], config: Optional[GenerationConfig] = None) -> str:
         """Generate response from chat messages using llama.cpp chat format."""
-        # llama.cpp handles chat formatting internally
         if config is None:
             config = GenerationConfig()
+
+        # For greedy decoding, temperature must be 0.0
+        temp = 0.0 if not config.do_sample else config.temperature
 
         output = self.model.create_chat_completion(
             messages=messages,
             max_tokens=config.max_new_tokens,
-            temperature=config.temperature if config.do_sample else 0.7,
-            top_p=config.top_p if config else 0.9,
-            top_k=config.top_k if config else 50,
-            repeat_penalty=config.repetition_penalty if config else 1.1,
-            stop=config.stop_strings if config else ["\nUser:", "\nAssistant:", "<|endoftext|>"],
+            temperature=temp,
+            top_p=config.top_p,
+            top_k=config.top_k,
+            repeat_penalty=config.repetition_penalty,
+            stop=config.stop_strings,
         )
         return output["choices"][0]["message"]["content"].strip()
 
@@ -378,7 +407,8 @@ class LlamaCppLM(LocalLM):
         """
         Get log-probabilities using llama.cpp token logprobs.
 
-        Note: llama.cpp logprobs are per-token, we average over label tokens.
+        Returns SUMMED log-prob over all label tokens (not averaged).
+        Uses logprobs=1 (int) for proper handling.
         """
         logprobs = []
 
@@ -387,7 +417,7 @@ class LlamaCppLM(LocalLM):
             output = self.model(
                 input_text,
                 max_tokens=0,  # Just score the input
-                logprobs=True,
+                logprobs=1,    # Pass int, not bool
                 echo=True,
             )
 
@@ -397,12 +427,18 @@ class LlamaCppLM(LocalLM):
                 logprobs.append(-10.0)
                 continue
 
-            # Approximate: use the last few token logprobs (the label portion)
-            label_tokens = self.model.tokenize(label.encode())
+            # Tokenize the label to know how many tokens it has
+            label_tokens = self.model.tokenize(f" {label}".encode())
             n_label = len(label_tokens)
+
+            # First token may have None logprob (no previous context), skip it
+            if tokens_logprobs[0] is None:
+                tokens_logprobs = tokens_logprobs[1:]
+
             if n_label > 0 and len(tokens_logprobs) >= n_label:
-                avg_logprob = sum(tokens_logprobs[-n_label:]) / n_label
-                logprobs.append(avg_logprob)
+                # Sum logprobs over label tokens (not average)
+                label_logprob = sum(tokens_logprobs[-n_label:])
+                logprobs.append(label_logprob)
             else:
                 logprobs.append(-10.0)
 
