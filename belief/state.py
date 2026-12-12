@@ -98,7 +98,11 @@ def pure_state(index: int, K: int, dtype: torch.dtype = torch.complex64, device:
         raise ValueError(f"index must be in [0, {K}), got {index}")
 
     rho = torch.zeros((K, K), dtype=dtype, device=device)
-    rho[index, index] = 1.0 + 0j
+    # Use real 1.0 for real dtypes, complex for complex dtypes
+    if dtype.is_complex:
+        rho[index, index] = 1.0 + 0j  # type: ignore[assignment]
+    else:
+        rho[index, index] = 1.0
     return rho
 
 

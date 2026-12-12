@@ -155,7 +155,7 @@ class BeliefDataset(Dataset):
 
     def _load_fixed_split(self, qid_to_data: dict[str, dict]) -> list[dict[str, Any]]:
         """Load questions using fixed splits from splits.json."""
-        with open(self.splits_path, "r", encoding="utf-8") as f:
+        with open(self.splits_path, "r", encoding="utf-8") as f:  # type: ignore[arg-type]
             splits = json.load(f)
 
         # Validate splits
@@ -280,10 +280,10 @@ class BeliefDataset(Dataset):
         T = len(arg_order)
 
         # Build argument embeddings and metadata for this sequence
-        arg_embs = []
-        arg_kinds = []
-        arg_target_stances = []
-        arg_strengths = []
+        arg_embs: list[Tensor] = []
+        arg_kinds: list[str] = []
+        arg_target_stances: list[int | None] = []
+        arg_strengths: list[float] = []
 
         for arg_id in arg_order:
             # Find argument in question
@@ -293,10 +293,10 @@ class BeliefDataset(Dataset):
             arg_target_stances.append(arg_data["target_stance"])
             arg_strengths.append(arg_data["strength"])
 
-        arg_embs = torch.stack(arg_embs).to(self.device)  # (T, embed_dim)
+        arg_embs_tensor = torch.stack(arg_embs).to(self.device)  # (T, embed_dim)
         arg_kinds = arg_kinds  # list of str
         arg_target_stances = arg_target_stances  # list of int or None
-        arg_strengths = torch.tensor(arg_strengths, dtype=torch.float32, device=self.device)
+        arg_strengths_tensor = torch.tensor(arg_strengths, dtype=torch.float32, device=self.device)
 
         # Target probabilities (T, K) -> pad to (T, K_max)
         target_probs_tensor = torch.tensor(target_probs, dtype=torch.float32, device=self.device)
@@ -319,10 +319,10 @@ class BeliefDataset(Dataset):
             "stance_mask": stance_mask,  # (K_max,)
             "prior": prior,  # (K_max,)
             "rho_0": rho_0,  # (K_max, K_max)
-            "arg_embs": arg_embs,  # (T, embed_dim)
+            "arg_embs": arg_embs_tensor,  # (T, embed_dim)
             "arg_kinds": arg_kinds,
             "arg_target_stances": arg_target_stances,
-            "arg_strengths": arg_strengths,  # (T,)
+            "arg_strengths": arg_strengths_tensor,  # (T,)
             "target_probs": target_probs_tensor,  # (T, K_max)
             "target_final": target_probs_tensor[-1],  # (K_max,)
             "neutral_mask": neutral_mask,  # (T,)
@@ -1343,7 +1343,7 @@ def train(
     for epoch in range(config.epochs):
         encoder.train()
         epoch_losses = []
-        epoch_parts = {}
+        epoch_parts: dict[str, float] = {}
 
         # Compute order loss weight for this epoch (warmup)
         if config.order_loss_warmup_epochs > 0 and epoch < config.order_loss_warmup_epochs:
@@ -1367,11 +1367,12 @@ def train(
 
             # Every pair_every_n_steps, also train on order pairs
             if train_pair_loader is not None and global_step % config.pair_every_n_steps == 0:
-                try:
-                    pair_batch = next(pair_loader_iter)
-                except StopIteration:
-                    pair_loader_iter = iter(train_pair_loader)
-                    pair_batch = next(pair_loader_iter)
+                if pair_loader_iter is not None:
+                    try:
+                        pair_batch = next(pair_loader_iter)
+                    except StopIteration:
+                        pair_loader_iter = iter(train_pair_loader)
+                        pair_batch = next(pair_loader_iter)
 
                 # Move pair batch to device
                 for key, val in pair_batch.items():
@@ -1404,12 +1405,14 @@ def train(
             epoch_losses.append(loss.item())
             for k, v in parts.items():
                 if k not in epoch_parts:
-                    epoch_parts[k] = []
+                    epoch_parts[k] = 0.0
                 if isinstance(v, Tensor):
                     if v.numel() != 1:
                         continue
-                    v = v.item()
-                epoch_parts[k].append(v)
+                    v_val: float = v.item()
+                else:
+                    v_val = float(v)
+                epoch_parts[k] += v_val
 
             global_step += 1
 
@@ -1439,7 +1442,7 @@ def train(
         epoch_log = {
             "epoch": epoch + 1,
             "train_loss": float(torch.tensor(epoch_losses).mean()),
-            **{f"train_{k}": float(torch.tensor(v).mean()) for k, v in epoch_parts.items()},
+            **{f"train_{k}": v for k, v in epoch_parts.items()},
             **val_metrics,
         }
         history.append(epoch_log)
@@ -1609,7 +1612,7 @@ def run_baseline_comparison(
     config: TrainConfig,
     embed_dim: int,
     K_max: int,
-) -> dict[str, float]:
+) -> dict[str, float | CommutativeEncoder]:
     """Train and evaluate the commutative baseline using the same training loop."""
     print("\n" + "="*60)
     print("Training Commutative Baseline (Diagonal M)")

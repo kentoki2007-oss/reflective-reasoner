@@ -19,6 +19,7 @@ import math
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from typing import TYPE_CHECKING
 
 import torch
 import torch.nn as nn
@@ -26,6 +27,9 @@ from torch import Tensor
 from torch.nn import functional as F
 
 from belief.state import apply_measurement, init_state, stance_probs
+
+if TYPE_CHECKING:
+    from sentence_transformers import SentenceTransformer
 
 
 class ResidualMLP(nn.Module):
@@ -38,7 +42,7 @@ class ResidualMLP(nn.Module):
         out_dim: int,
         num_layers: int = 3,
         dropout: float = 0.1,
-        activation: nn.Module = nn.GELU,
+        activation: type[nn.Module] = nn.GELU,
         bias_last: bool = True,
         output_activation: nn.Module | None = None,
     ):
@@ -123,7 +127,7 @@ class CrossAttention(nn.Module):
         out = torch.matmul(attn_weights, v)
         out = out.transpose(1, 2).contiguous().view(B, K_q, self.embed_dim)
         out = self.out_proj(out)
-        return out
+        return out  # type: ignore[no-any-return]
 
 
 class ArgumentEncoder(nn.Module):
@@ -696,7 +700,7 @@ class ArgumentEncoder(nn.Module):
                     weights = weights / total
 
             # Find most supported stance
-            supported_idx = int(weights.argmax())
+            supported_idx = int(torch.argmax(torch.as_tensor(weights)))  # type: ignore[no-any-return]
             supported_stance = stance_names[supported_idx] if supported_idx < len(stance_names) else f"stance_{supported_idx}"
             support_prob = float(weights[supported_idx])
 
@@ -780,7 +784,7 @@ class ArgumentEncoder(nn.Module):
 # ---------------------------------------------------------------------------
 
 @lru_cache(maxsize=4)
-def _get_sentence_transformer(model_name: str, device: torch.device) -> "SentenceTransformer":
+def _get_sentence_transformer(model_name: str, device: str | None) -> "SentenceTransformer":
     """Cached loader for SentenceTransformer models."""
     from sentence_transformers import SentenceTransformer
     model = SentenceTransformer(model_name, device=device)
@@ -836,26 +840,24 @@ def embed_texts(
     if cache_path.exists():
         try:
             # Load cache on CPU first (for portability), then move to requested device
-            cached = torch.load(cache_path, map_location="cpu", weights_only=True)
+            cached: Tensor = torch.load(cache_path, map_location="cpu", weights_only=True)
             if cached.shape[0] == len(texts):  # Check batch size matches
                 return cached.to(device)
         except Exception:
             pass  # Fall through to recompute
 
-    model = _get_sentence_transformer(model_name, device)
-
-    model = _get_sentence_transformer(model_name, device)
+    model = _get_sentence_transformer(model_name, str(device) if device else None)
 
     # Encode
     with torch.no_grad():
-        embeddings = model.encode(
-            texts,
+        embeddings = model.encode(  # type: ignore[call-overload]
+            texts,  # type: ignore[arg-type]
             batch_size=batch_size,
             show_progress_bar=show_progress,
             convert_to_tensor=True,
             device=device,
             normalize_embeddings=True,  # Unit norm embeddings
-        )
+        )  # type: ignore[no-any-return]
 
     # Ensure float32 (keep on requested device for parity, move to CPU only for caching)
     embeddings = embeddings.detach().to(torch.float32)
@@ -866,4 +868,4 @@ def embed_texts(
     except Exception:
         pass  # Cache write failure is non-fatal
 
-    return embeddings
+    return embeddings  # type: ignore[no-any-return]

@@ -200,14 +200,15 @@ def gradient_monitor(
         - num_params_with_grad: Number of parameters with gradients
         - num_zero_grad: Number of parameters with zero gradients
         - grad_norm_per_layer: Dict of layer name -> gradient norm
+        - clipped: Whether gradients were clipped
     """
     # First clip if needed
-    clipped = False
+    clipped: bool = False
     if clip_value is not None:
         total_norm_before = torch.nn.utils.clip_grad_norm_(model.parameters(), clip_value)
-        clipped = total_norm_before > clip_value
+        clipped = bool(total_norm_before > clip_value)
 
-    stats = {
+    stats: dict[str, Any] = {
         "total_norm": 0.0,
         "max_norm": 0.0,
         "mean_norm": 0.0,

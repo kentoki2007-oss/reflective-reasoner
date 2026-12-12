@@ -147,6 +147,7 @@ def load_encoder(
     enc_config = checkpoint.get("encoder_config", {})
     encoder_type = checkpoint.get("encoder_type", "ArgumentEncoder")
 
+    encoder: ArgumentEncoder | CommutativeEncoder
     if encoder_type == "CommutativeEncoder":
         from belief.train import CommutativeEncoder
 
@@ -219,6 +220,6 @@ def is_trained_checkpoint(path: str | Path) -> bool:
             return False
         checkpoint = torch.load(path, map_location="cpu", weights_only=False)
         epoch = checkpoint.get("epoch", -1)
-        return epoch >= 0
+        return int(epoch) >= 0
     except Exception:
         return False
