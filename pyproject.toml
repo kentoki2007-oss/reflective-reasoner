@@ -39,6 +39,7 @@ experiment = [
 test = [
     "pytest>=7.4.0",
     "pytest-cov>=4.1.0",
+    "gradio>=4.0.0",
 ]
 dev = [
     "ruff>=0.1.0",
