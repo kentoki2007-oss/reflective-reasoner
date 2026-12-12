@@ -190,9 +190,6 @@ def order_loss(
     if final_probs_a.dim() == 1:
         final_probs_a = final_probs_a.unsqueeze(0)
         final_probs_b = final_probs_b.unsqueeze(0)
-        was_batched = False
-    else:
-        was_batched = True
 
     B = final_probs_a.shape[0]
 
