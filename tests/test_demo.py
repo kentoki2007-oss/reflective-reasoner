@@ -5,7 +5,6 @@ Run with: pytest tests/test_demo.py -v
 """
 
 import sys
-import gradio as gr
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
